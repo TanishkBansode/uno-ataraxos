@@ -1,10 +1,13 @@
 // Client-Side In-Browser Ataraxos Risk-Averse Portfolio Search Engine
 // Implements exact Update-Equivalence Tabular MMD Search with:
 // 1. 3-Style Opponent Portfolio: Blueprint (0.45), Aggressive No-VDraw (0.35), Noisy (0.20)
-// 2. Soft-Minimax Risk-Averse Aggregation with gamma = 4.0
-// 3. Empirical-Bayes signal/noise shrinkage filter
-// 4. Closed-form MMD policy improvement with eta = 8.0, tau = 0.002, bp_floor = 0.03
-// 5. Automatic Device-Aware World Budgeting (WebGPU: 192 worlds/10 plies, WASM: 48 worlds/6 plies)
+// 2. Cross-round persistent Bayesian opponent style tracking (soft carryover across rounds)
+// 3. Soft-Minimax Risk-Averse Aggregation with gamma = 4.0
+// 4. Empirical-Bayes signal/noise shrinkage filter
+// 5. Closed-form MMD policy improvement with eta = 8.0, tau = 0.002, bp_floor = 0.03
+// 6. Automatic Context & Device-Aware World Budgeting:
+//    - Web Worker WebGPU: 512 worlds / 14 plies (WASM: 96 worlds / 8 plies)
+//    - Main-thread fallback WebGPU: 192 worlds / 10 plies (WASM: 48 worlds / 6 plies)
 
 import {
   ACTION_NAMES,
@@ -13,8 +16,10 @@ import {
   cardColor,
   TRAIT,
   actionRequiredCard,
+  computeEligible,
 } from "./ataraxos-features.js";
 import { FastVecUnoEnv, FastUnoEnv, mulberry32, shuffleArray } from "./fast-rollout.js";
+import { ensureOrt } from "./onnx-engine.js";
 
 // Card IDs for Belief X-Ray diagnostics
 const DRAW_2_CARD_IDS = [42, 45, 48, 51];
@@ -23,6 +28,8 @@ const RED_CARD_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 40, 41, 42];
 const GREEN_CARD_IDS = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 43, 44, 45];
 const BLUE_CARD_IDS = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 46, 47, 48];
 const YELLOW_CARD_IDS = [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 49, 50, 51];
+
+const DEFAULT_STYLE_PRIOR = [0.45, 0.35, 0.20];
 
 export class RiskAverseSearchEngine {
   constructor(onnxEngine) {
@@ -33,18 +40,81 @@ export class RiskAverseSearchEngine {
       consecutiveSlowTurns: 0,
       downgradedToFastActor: false,
     };
+    this.oppTracker = {
+      prior: [...DEFAULT_STYLE_PRIOR],
+      weights: [...DEFAULT_STYLE_PRIOR],
+      emaSurprisal: 0.5,
+      cachedActionProbs: null, // Float32Array(3 * 61)
+      lastObservedTurn: -1,
+    };
+  }
+
+  resetRound(preserveSession = true, carryover = 0.65) {
+    if (preserveSession) {
+      const c = Math.min(1.0, Math.max(0.0, carryover));
+      const blended = this.oppTracker.weights.map(
+        (w, i) => c * w + (1.0 - c) * this.oppTracker.prior[i],
+      );
+      const sum = blended.reduce((acc, v) => acc + v, 0) || 1.0;
+      this.oppTracker.weights = blended.map((v) => v / sum);
+      this.oppTracker.emaSurprisal =
+        c * this.oppTracker.emaSurprisal + (1.0 - c) * 0.5;
+    } else {
+      this.oppTracker.weights = [...this.oppTracker.prior];
+      this.oppTracker.emaSurprisal = 0.5;
+    }
+    this.oppTracker.cachedActionProbs = null;
+    this.oppTracker.lastObservedTurn = -1;
+  }
+
+  _updateOppTrackerFromHistory(rootEnv, rootPlayer) {
+    const cached = this.oppTracker.cachedActionProbs;
+    if (!cached) return;
+
+    const events = rootEnv.tracker && rootEnv.tracker.historyEvents;
+    if (!events || events.length === 0) {
+      this.oppTracker.cachedActionProbs = null;
+      return;
+    }
+
+    const lastEv = events[events.length - 1];
+    // Skip/Reverse Extra-Turn Safety Invariant: do not update if last move was ours
+    if (lastEv.actorId === rootPlayer) {
+      return;
+    }
+
+    const act = lastEv.actionId;
+    if (act >= 0 && act <= 60 && rootEnv.turnCount !== this.oppTracker.lastObservedTurn) {
+      this.oppTracker.lastObservedTurn = rootEnv.turnCount;
+      const L = [0, 1, 2].map((m) => Math.max(cached[m * 61 + act] || 0, 0.01));
+      const surprisal = -Math.log(L[0]);
+      this.oppTracker.emaSurprisal =
+        0.65 * this.oppTracker.emaSurprisal + 0.35 * surprisal;
+
+      const unnorm = [0, 1, 2].map(
+        (m) =>
+          (0.85 * this.oppTracker.weights[m] + 0.15 * this.oppTracker.prior[m]) * L[m],
+      );
+      const total = unnorm[0] + unnorm[1] + unnorm[2];
+      const wNew = total > 1e-9 ? unnorm.map((u) => u / total) : [...this.oppTracker.prior];
+      const clamped = wNew.map((w) => Math.max(0.12, w));
+      const sumClamped = clamped[0] + clamped[1] + clamped[2];
+      this.oppTracker.weights = clamped.map((c) => c / sumClamped);
+    }
+
+    this.oppTracker.cachedActionProbs = null;
   }
 
   /**
-   * Sample K opponent hands from exact unseen card hypergeometric prior or belief model.
+   * Sample K opponent hands from provenance-filtered hypergeometric prior (fallback when neural belief is not loaded).
    */
-  sampleOppHands(rootEnv, K, oppHandSize) {
-    const oppP = 1 - rootEnv.currentPlayer;
-    const cf = rootEnv.getCardFeatures(rootEnv.currentPlayer);
-    // cf channel 2 is unseen_total
+  sampleOppHands(rootEnv, K, oppHandSize, rootCf = null, rootGf = null) {
+    const cf = rootCf || rootEnv.getCardFeatures(rootEnv.currentPlayer);
+    const gf = rootGf || rootEnv.getGlobalFeatures(rootEnv.currentPlayer);
+    const eligible = computeEligible(cf, gf);
     const unseenPool = [];
     for (let c = 0; c < 54; c++) {
-      const cnt = Math.round(cf[c * 7 + 2]);
+      const cnt = eligible[c];
       for (let i = 0; i < cnt; i++) {
         unseenPool.push(c);
       }
@@ -140,7 +210,7 @@ export class RiskAverseSearchEngine {
         if (neuralXray) return neuralXray;
       } catch (_) {}
     }
-    const hands = sampledHands || this.sampleOppHands(rootEnv, 16, oppHandSize);
+    const hands = sampledHands || this.sampleOppHands(rootEnv, 16, oppHandSize, rootCf, rootGf);
     return this.computeBeliefXray(hands, oppHandSize);
   }
 
@@ -149,7 +219,9 @@ export class RiskAverseSearchEngine {
    */
   async search({ rootEnv, deterministic = true }) {
     const t0 = performance.now();
+    const ort = this.onnxEngine._ort || (await ensureOrt());
     const rootPlayer = rootEnv.currentPlayer;
+    this._updateOppTrackerFromHistory(rootEnv, rootPlayer);
     const legalMask = rootEnv.getLegalMask(rootPlayer);
 
     const legalActions = [];
@@ -229,25 +301,61 @@ export class RiskAverseSearchEngine {
       bpProbs[a] = (1.0 - bpFloor) * bpProbsRaw[a] + bpFloor * unifP;
     }
 
-    // 2. Budget K_eff and rollout depth by device
+    // 2. Budget K_eff and rollout depth by device & execution context (Web Worker scales higher)
     const isWebGPU = this.onnxEngine.device === "webgpu";
-    const maxTotalWorlds = isWebGPU ? 192 : 48;
-    const maxDepth = isWebGPU ? 10 : 6;
-    const K_eff = Math.min(32, Math.max(8, Math.floor(maxTotalWorlds / numA)));
+    const inWorker =
+      typeof WorkerGlobalScope !== "undefined" &&
+      typeof self !== "undefined" &&
+      self instanceof WorkerGlobalScope;
+    const maxTotalWorlds = inWorker
+      ? (isWebGPU ? 512 : 96)
+      : (isWebGPU ? 192 : 48);
+    const maxDepth = inWorker
+      ? (isWebGPU ? 14 : 8)
+      : (isWebGPU ? 10 : 6);
+    const maxK = inWorker ? (isWebGPU ? 64 : 24) : 32;
+    const minK = inWorker && isWebGPU ? 16 : 8;
+    const K_eff = Math.min(maxK, Math.max(minK, Math.floor(maxTotalWorlds / numA)));
 
-    // 3. Sample Opponent Worlds & Assign Styles
-    const sampledOppHands = this.sampleOppHands(rootEnv, K_eff, oppHandSize);
-    const beliefXray = await this._resolveBeliefXray(
-      rootEnv,
-      rootCf,
-      rootGf,
-      rootHt,
-      oppHandSize,
-      sampledOppHands,
+    // 3. Sample Opponent Worlds (Neural Belief with uniformMix=0.30 when loaded, else provenance-filtered hypergeom) & Assign Styles
+    const excessSurprise = Math.min(
+      1.0,
+      Math.max(0.0, (this.oppTracker.emaSurprisal - 1.2) / 2.5),
     );
+    const beliefTemp = 1.15 + 0.35 * excessSurprise;
+    const uniformMix = 0.30 + 0.15 * excessSurprise;
 
-    // Portfolio weights: 0.45 Blueprint (Style 0), 0.35 Aggressive (Style 1), 0.20 Noisy (Style 2)
-    const pw = [0.45, 0.35, 0.20];
+    let sampledOppHands = null;
+    let beliefXray = null;
+    if (
+      this.onnxEngine.beliefLoaded &&
+      this.onnxEngine.beliefEncSession &&
+      this.onnxEngine.beliefDecSession &&
+      oppHandSize > 0
+    ) {
+      try {
+        const beliefRes = await this.onnxEngine.sampleBeliefHands({
+          cardFeatures: rootCf,
+          globalFeatures: rootGf,
+          historyTokens: rootHt,
+          oppHandSize,
+          K: K_eff,
+          temp: beliefTemp,
+          uniformMix,
+        });
+        if (beliefRes) {
+          sampledOppHands = beliefRes.hands;
+          beliefXray = beliefRes.xray;
+        }
+      } catch (_) {}
+    }
+    if (!sampledOppHands) {
+      sampledOppHands = this.sampleOppHands(rootEnv, K_eff, oppHandSize, rootCf, rootGf);
+      beliefXray = this.computeBeliefXray(sampledOppHands, oppHandSize);
+    }
+
+    // Portfolio weights from persistent cross-round tracker (starts at [0.45, 0.35, 0.20])
+    const pw = this.oppTracker.weights;
     const k0 = Math.max(2, Math.round(pw[0] * K_eff));
     const k1 = Math.max(2, Math.round(pw[1] * K_eff));
     const k2 = Math.max(2, K_eff - k0 - k1);
@@ -287,6 +395,9 @@ export class RiskAverseSearchEngine {
       if (!donesRoot[s]) activeSlots.push(s);
     }
 
+    // Cache marginalized Ply-1 opponent action predictions per candidate root action
+    const ply1OppPreds = new Float32Array(numA * 3 * 61);
+
     // 5. Fast Rollout Loop (plies 1 .. maxDepth)
     for (let ply = 1; ply < maxDepth; ply++) {
       if (activeSlots.length === 0) break;
@@ -306,6 +417,58 @@ export class RiskAverseSearchEngine {
 
       const stepResults = await this.onnxEngine.session.run(stepFeeds);
       const stepActionProbs = stepResults.action_probs.data;
+
+      // Cache marginalized Ply-1 opponent style predictions for persistent tracker
+      if (ply === 1) {
+        const countsPerAct = new Int32Array(numA);
+        for (let b = 0; b < B; b++) {
+          if (currentP[b] === rootPlayer) continue;
+          const slot = actIndices[b];
+          const aIdx = Math.floor(slot / K_eff);
+          countsPerAct[aIdx]++;
+          const offset = b * 61;
+          const predBase = aIdx * 3 * 61;
+
+          let hasPlayable = false;
+          for (let a = 0; a < 60; a++) {
+            if (mask[offset + a] > 0.5) {
+              hasPlayable = true;
+              break;
+            }
+          }
+          let aggDenom = 0.0;
+          let noisyDenom = 0.0;
+          for (let a = 0; a < 61; a++) {
+            if (mask[offset + a] > 0.5) {
+              const p0 = stepActionProbs[offset + a];
+              if (!(hasPlayable && a === 60)) aggDenom += p0;
+              noisyDenom += Math.pow(Math.max(1e-6, p0), 0.5);
+            }
+          }
+          aggDenom = Math.max(1e-9, aggDenom);
+          noisyDenom = Math.max(1e-9, noisyDenom);
+
+          for (let a = 0; a < 61; a++) {
+            if (mask[offset + a] > 0.5) {
+              const p0 = stepActionProbs[offset + a];
+              const p1 = (hasPlayable && a === 60) ? 0.0 : p0 / aggDenom;
+              const p2 = Math.pow(Math.max(1e-6, p0), 0.5) / noisyDenom;
+              ply1OppPreds[predBase + a] += p0;
+              ply1OppPreds[predBase + 61 + a] += p1;
+              ply1OppPreds[predBase + 122 + a] += p2;
+            }
+          }
+        }
+        for (let aIdx = 0; aIdx < numA; aIdx++) {
+          const cnt = countsPerAct[aIdx];
+          if (cnt > 0) {
+            const predBase = aIdx * 3 * 61;
+            for (let k = 0; k < 3 * 61; k++) {
+              ply1OppPreds[predBase + k] /= cnt;
+            }
+          }
+        }
+      }
 
       // Action selection per environment according to portfolio style
       const stepActions = new Int32Array(B);
@@ -540,31 +703,49 @@ export class RiskAverseSearchEngine {
     }
 
     // Action Selection
+    let chosenIdx = 0;
     let chosenAct = legalActions[0];
     if (deterministic) {
       let maxP = -1;
-      for (const a of legalActions) {
+      for (let i = 0; i < numA; i++) {
+        const a = legalActions[i];
         if (searchProbs[a] > maxP) {
           maxP = searchProbs[a];
           chosenAct = a;
+          chosenIdx = i;
         }
       }
     } else {
       let r = Math.random();
       let cum = 0;
-      for (const a of legalActions) {
+      for (let i = 0; i < numA; i++) {
+        const a = legalActions[i];
         cum += searchProbs[a];
         if (r <= cum) {
           chosenAct = a;
+          chosenIdx = i;
           break;
         }
       }
     }
 
+    // Cache Ply-1 opponent predictions for the chosen root action
+    const chosenPredOffset = chosenIdx * 3 * 61;
+    let hasCachedPred = false;
+    for (let k = 0; k < 3 * 61; k++) {
+      if (ply1OppPreds[chosenPredOffset + k] > 0) {
+        hasCachedPred = true;
+        break;
+      }
+    }
+    this.oppTracker.cachedActionProbs = hasCachedPred
+      ? ply1OppPreds.slice(chosenPredOffset, chosenPredOffset + 3 * 61)
+      : null;
+
     const elapsedMs = performance.now() - t0;
 
-    // Track latency & adapt if too slow (>900ms WebGPU or >600ms WASM)
-    const thresholdMs = isWebGPU ? 900 : 600;
+    // Track latency & adapt if too slow (higher threshold in non-blocking Web Worker)
+    const thresholdMs = inWorker ? (isWebGPU ? 1500 : 1200) : (isWebGPU ? 900 : 600);
     if (elapsedMs > thresholdMs) {
       this.adaptationState.consecutiveSlowTurns++;
       if (this.adaptationState.consecutiveSlowTurns >= 2) {

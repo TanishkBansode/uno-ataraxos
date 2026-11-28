@@ -9,14 +9,44 @@ import {
   TRAIT,
   cardTrait,
   cardColor,
+  computeEligible,
 } from "./ataraxos-features.js";
 
-const DEFAULT_ACTOR_URL = "model/ataraxos_actor.onnx";
-const DEFAULT_BELIEF_ENC_URL = "model/belief_enc.onnx";
-const DEFAULT_BELIEF_DEC_URL = "model/belief_dec.onnx";
+const DEFAULT_ACTOR_URL = new URL("../model/ataraxos_actor.onnx", import.meta.url).href;
+const DEFAULT_BELIEF_ENC_URL = new URL("../model/belief_enc.onnx", import.meta.url).href;
+const DEFAULT_BELIEF_DEC_URL = new URL("../model/belief_dec.onnx", import.meta.url).href;
+
+const ORT_ESM_CANDIDATES = [
+  "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.mjs",
+  "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.mjs",
+];
+
+export async function ensureOrt() {
+  if (typeof globalThis !== "undefined" && globalThis.ort) {
+    return globalThis.ort;
+  }
+  let lastErr = null;
+  for (const url of ORT_ESM_CANDIDATES) {
+    try {
+      const mod = await import(url);
+      const ortObj = mod?.default || mod;
+      if (ortObj && ortObj.InferenceSession) {
+        if (typeof globalThis !== "undefined") {
+          globalThis.ort = ortObj;
+        }
+        return ortObj;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(
+    `onnxruntime-web not available in current context${lastErr ? `: ${lastErr.message}` : "."}`,
+  );
+}
 
 /** ?model=<url> or <meta name="uno-model"> override the weights location. */
-function resolveActorModelPath() {
+export function resolveActorModelPath() {
   if (typeof window !== "undefined" && window.location) {
     try {
       const override = new URLSearchParams(window.location.search).get("model");
@@ -33,6 +63,7 @@ function resolveActorModelPath() {
 
 export class InBrowserAtaraxosEngine {
   constructor() {
+    this._ort = null;
     this.session = null;
     this.beliefEncSession = null;
     this.beliefDecSession = null;
@@ -118,7 +149,7 @@ export class InBrowserAtaraxosEngine {
     return all.buffer;
   }
 
-  async init(progressCallback = null) {
+  async init(progressCallback = null, actorUrlOverride = null) {
     if (this.isLoaded) return;
     if (this.isLoading) {
       while (this.isLoading) {
@@ -129,15 +160,12 @@ export class InBrowserAtaraxosEngine {
     this.isLoading = true;
 
     try {
-      if (typeof ort === "undefined") {
-        throw new Error(
-          "onnxruntime-web not found on page. Ensure ort.all.min.js script tag is loaded.",
-        );
-      }
+      const ort = await ensureOrt();
+      this._ort = ort;
       this._configureOrtEnv(ort);
 
       const hasWebGpu = await InBrowserAtaraxosEngine._webgpuAvailable();
-      const modelPath = resolveActorModelPath();
+      const modelPath = actorUrlOverride || resolveActorModelPath();
 
       if (progressCallback) {
         progressCallback(10, `Loading AI model (${hasWebGpu ? "WebGPU" : "WASM"})...`);
@@ -215,6 +243,7 @@ export class InBrowserAtaraxosEngine {
 
   async _prewarmActor() {
     if (!this.session) return;
+    const ort = this._ort || (await ensureOrt());
     const dummyCf = new Float32Array(54 * 7);
     const dummyGf = new Float32Array(10);
     const dummyHt = new BigInt64Array(48 * 5);
@@ -241,6 +270,8 @@ export class InBrowserAtaraxosEngine {
   async initBeliefModels(progressCallback = null) {
     if (this.beliefLoaded) return;
     try {
+      const ort = this._ort || (await ensureOrt());
+      this._ort = ort;
       const hasWebGpu = this.device === "webgpu";
       const ep = hasWebGpu
         ? [
@@ -282,6 +313,7 @@ export class InBrowserAtaraxosEngine {
     if (!this.isLoaded || !this.session) {
       throw new Error("Ataraxos In-Browser Neural Engine is not initialized.");
     }
+    const ort = this._ort || (await ensureOrt());
     const t0 = performance.now();
 
     // Ensure BigInt64Array for history_tokens
@@ -347,36 +379,55 @@ export class InBrowserAtaraxosEngine {
     };
   }
 
-  async sampleBeliefXray({ cardFeatures, globalFeatures, historyTokens, oppHandSize = 7 }) {
-    if (!this.beliefEncSession || !this.beliefDecSession || oppHandSize <= 0) {
+  async sampleBeliefHands({
+    cardFeatures,
+    globalFeatures,
+    historyTokens,
+    oppHandSize = 7,
+    K = 16,
+    temp = 1.0,
+    uniformMix = 0.03,
+  }) {
+    if (!this.beliefEncSession || !this.beliefDecSession || oppHandSize <= 0 || K <= 0) {
       return null;
     }
-    // Run Encoder
+    const ort = this._ort || (await ensureOrt());
+
+    // Ensure BigInt64Array for history_tokens
+    let htTensorData = historyTokens;
+    if (!(historyTokens instanceof BigInt64Array)) {
+      const bi = new BigInt64Array(historyTokens.length);
+      for (let i = 0; i < historyTokens.length; i++) {
+        bi[i] = BigInt(historyTokens[i]);
+      }
+      htTensorData = bi;
+    }
+
+    // Run Encoder ONCE
     const encFeeds = {
       card_features: new ort.Tensor("float32", cardFeatures, [1, 54, 7]),
       global_features: new ort.Tensor("float32", globalFeatures, [1, 10]),
-      history_tokens: new ort.Tensor("int64", historyTokens, [1, 48, 5]),
+      history_tokens: new ort.Tensor("int64", htTensorData, [1, 48, 5]),
     };
     const encOut = await this.beliefEncSession.run(encFeeds);
     const encContext = encOut.enc_context.data; // Float32Array [256]
 
-    // Batched autoregressive sampling of K=16 belief hands
-    const K = 16;
+    // Batched autoregressive sampling of K belief hands
     const encContextBatch = new Float32Array(K * 256);
     for (let k = 0; k < K; k++) {
       encContextBatch.set(encContext, k * 256);
     }
 
-    // Unseen card limits from cardFeatures (channel 2 is unseen_total)
-    const unseenBase = new Float32Array(54);
-    for (let c = 0; c < 54; c++) {
-      unseenBase[c] = cardFeatures[c * 7 + 2];
-    }
+    // Exact eligible limits with reshuffle provenance matching compute_eligible()
+    const eligibleBase = computeEligible(cardFeatures, globalFeatures);
 
     const picked = new Float32Array(K * 54);
     const remElig = new Float32Array(K * 54);
     for (let k = 0; k < K; k++) {
-      remElig.set(unseenBase, k * 54);
+      const base = k * 54;
+      for (let c = 0; c < 54; c++) {
+        remElig[base + c] = eligibleBase[c];
+      }
     }
     const prevTokens = new BigInt64Array(K).fill(54n); // BOS
     const hasP2 = new Uint8Array(K);
@@ -385,6 +436,9 @@ export class InBrowserAtaraxosEngine {
     const hasGreen = new Uint8Array(K);
     const hasBlue = new Uint8Array(K);
     const hasYellow = new Uint8Array(K);
+
+    const invTemp = 1.0 / Math.max(temp, 1e-4);
+    const uMix = Math.max(0.0, Math.min(1.0, uniformMix));
 
     for (let j = 0; j < oppHandSize; j++) {
       const needed = oppHandSize - j;
@@ -418,17 +472,34 @@ export class InBrowserAtaraxosEngine {
       for (let k = 0; k < K; k++) {
         const base = k * 54;
         let lastLegalCard = -1;
+        let modelSum = 0.0;
+        let unifSum = 0.0;
+
+        const legalProbs = new Float32Array(54);
         for (let c = 0; c < 54; c++) {
           if (stepMask[base + c] > 0.5) {
             lastLegalCard = c;
+            const pTempered = invTemp === 1.0
+              ? probs[base + c]
+              : Math.pow(Math.max(1e-12, probs[base + c]), invTemp);
+            legalProbs[c] = pTempered;
+            modelSum += pTempered;
+            unifSum += Math.max(0.0, remElig[base + c]);
           }
         }
+
         const r = Math.random();
         let chosenCard = lastLegalCard >= 0 ? lastLegalCard : 0;
-        let cum = 0;
+        let cum = 0.0;
+        const normModel = Math.max(1e-9, modelSum);
+        const normUnif = Math.max(1e-9, unifSum);
+
         for (let c = 0; c < 54; c++) {
           if (stepMask[base + c] > 0.5) {
-            cum += probs[base + c];
+            const pM = legalProbs[c] / normModel;
+            const pU = Math.max(0.0, remElig[base + c]) / normUnif;
+            const pFinal = uMix > 0.0 ? (1.0 - uMix) * pM + uMix * pU : pM;
+            cum += pFinal;
             if (r <= cum) {
               chosenCard = c;
               break;
@@ -451,6 +522,7 @@ export class InBrowserAtaraxosEngine {
       }
     }
 
+    const hands = new Array(K);
     let hasP2Count = 0;
     let hasP4Count = 0;
     let redCount = 0;
@@ -458,6 +530,12 @@ export class InBrowserAtaraxosEngine {
     let blueCount = 0;
     let yellowCount = 0;
     for (let k = 0; k < K; k++) {
+      const base = k * 54;
+      const h = new Uint8Array(54);
+      for (let c = 0; c < 54; c++) {
+        h[c] = Math.round(picked[base + c]);
+      }
+      hands[k] = h;
       hasP2Count += hasP2[k];
       hasP4Count += hasP4[k];
       redCount += hasRed[k];
@@ -467,14 +545,30 @@ export class InBrowserAtaraxosEngine {
     }
 
     return {
-      p_plus_2: hasP2Count / K,
-      p_plus_4: hasP4Count / K,
-      p_red: redCount / K,
-      p_green: greenCount / K,
-      p_blue: blueCount / K,
-      p_yellow: yellowCount / K,
-      opp_hand_size: oppHandSize,
+      hands,
+      xray: {
+        p_plus_2: hasP2Count / K,
+        p_plus_4: hasP4Count / K,
+        p_red: redCount / K,
+        p_green: greenCount / K,
+        p_blue: blueCount / K,
+        p_yellow: yellowCount / K,
+        opp_hand_size: oppHandSize,
+      },
     };
+  }
+
+  async sampleBeliefXray({ cardFeatures, globalFeatures, historyTokens, oppHandSize = 7 }) {
+    const res = await this.sampleBeliefHands({
+      cardFeatures,
+      globalFeatures,
+      historyTokens,
+      oppHandSize,
+      K: 16,
+      temp: 1.0,
+      uniformMix: 0.03,
+    });
+    return res ? res.xray : null;
   }
 }
 

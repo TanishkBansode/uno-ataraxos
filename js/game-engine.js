@@ -670,8 +670,9 @@ export class UnoGameEngine {
     const { items, rawLegal } = this.getLegalActionsForPlayer(playerId);
 
     const statePayload = {
-      hands_0: humanHandIds,
-      hands_1: botHandIds,
+      hands_0: playerId === "human" ? humanHandIds : null,
+      hands_1: playerId === "bot" ? botHandIds : null,
+      opp_hand_count: playerId === "human" ? botHandIds.length : humanHandIds.length,
       deck_count: this.deck.length,
       discard_pile: this.discardPile.map((c) => this.actionToId(c)),
       target: targetActionId,
@@ -707,7 +708,45 @@ export class UnoGameEngine {
       items,
       rawLegal,
       state: statePayload,
+      searchSnapshot: this.toSearchSnapshot(playerId),
       fastEnv: this.toFastUnoEnv(),
+    };
+  }
+
+  /**
+   * Privacy-preserving snapshot for the Web Worker search engine
+   * (contains only this player's hand, oppHandSize, and public tracker state).
+   */
+  toSearchSnapshot(playerId = "bot") {
+    const playerIdx = playerId === "human" ? 0 : 1;
+    const oppId = playerId === "human" ? "bot" : "human";
+    const myHandIds = Object.values(this.hands[playerId]).map((c) => this.cardToId(c));
+    const oppHandSize = Object.keys(this.hands[oppId]).length;
+    const activeColor = CONFIG.RL_COLORS.indexOf(
+      CONFIG.COLOR_WEB_TO_RL[this.currentCard?.color] || "r",
+    );
+    return {
+      myHandIds,
+      oppHandSize,
+      discardPile: this.discardPile.map((c) => this.actionToId(c)),
+      target: this.actionToId(this.currentCard),
+      activeColor: activeColor >= 0 ? activeColor : 0,
+      stack: this.stack,
+      currentPlayer: playerIdx,
+      isOver: this.winner !== null,
+      winner: this.winner === "human" ? 0 : (this.winner === "bot" ? 1 : -1),
+      consecutivePasses: this.consecutivePasses,
+      turnCount: this.turnCount,
+      tracker: {
+        publicDiscard: Array.from(this.tracker.publicDiscard),
+        lastReshufflePool: Array.from(this.tracker.lastReshufflePool),
+        drawsSinceReshuffle: [...this.tracker.drawsSinceReshuffle],
+        knownDrawnFromRecycled: [
+          Array.from(this.tracker.knownDrawnFromRecycled[0]),
+          Array.from(this.tracker.knownDrawnFromRecycled[1]),
+        ],
+        historyEvents: this.tracker.historyEvents.map((ev) => ({ ...ev })),
+      },
     };
   }
 

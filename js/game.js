@@ -112,7 +112,7 @@ function setXrayOpen(open) {
 
   if (open) {
     trackEvent("xray-open", "Opened Belief X-Ray");
-    if (modelClient.isInBrowserLoaded && !modelClient.inBrowserEngine.beliefLoaded) {
+    if (modelClient.isInBrowserLoaded && !modelClient.isInBrowserBeliefLoaded) {
       if (xrayFooterNote) {
         xrayFooterNote.textContent = "Loading belief model...";
         xrayFooterNote.classList.remove("hidden");
@@ -338,6 +338,8 @@ function startInBrowserInit() {
       setAiStatus(`Ready · ${dev}`, "ready");
       if (aiProgressBarContainer) aiProgressBarContainer.style.display = "none";
       if (aiRetryBtn) aiRetryBtn.classList.add("hidden");
+      // Preload neural belief models in background (non-blocking) for search & X-Ray
+      modelClient.initInBrowserBelief().catch(() => {});
     })
     .catch((err) => {
       console.warn("[ataraxos-uno] In-browser init failed:", err);
@@ -398,6 +400,7 @@ async function handleLoginSubmit() {
   connectBtn.disabled = false;
 
   trackEvent("play-clicked", "Entered Game Lobby");
+  modelClient.resetGame(false);
 
   loginContainer.classList.add("hidden");
   gameContainer.classList.remove("hidden");
@@ -1201,7 +1204,7 @@ engine.on("game_started", (data) => {
   pendingHumanCardImg = null;
   isHumanActing = false;
   isBotThinking = false;
-  modelClient.resetGame();
+  modelClient.resetGame(true);
   updateWinProbabilityDisplay(0.5);
 
   if (arrowImg) arrowImg.style.visibility = "visible";
@@ -1534,7 +1537,6 @@ function startPlayAgain() {
   clearWinnerShowTimeout();
   winnerContainer.classList.add("hidden");
   winnerWrapper.classList.remove("ScaleUp");
-  modelClient.resetGame();
   engine.startNewGame();
 }
 
