@@ -151,6 +151,36 @@ def test_04_skip_reverse_safety():
     assert tracker._cached_action_probs is not None, "Cache was improperly flushed on self extra-turn"
 
 
+def test_04b_cross_round_persistence():
+    """Verify OnlineOpponentTracker carries a soft posterior across rounds when preserve_session=True."""
+    tracker = OnlineOpponentTracker()
+    pred_3x61 = torch.zeros(3, 61)
+    pred_3x61[0, 60] = 0.85
+    pred_3x61[1, 5] = 0.90
+    pred_3x61[2, :] = 1.0 / 61.0
+
+    for turn in range(1, 5):
+        tracker.cache_ply1_prediction(turn, pred_3x61)
+        ht = torch.full((48, 5), 2.0)
+        ht[0] = torch.tensor([1.0, 5.0, 0.0, 0.0, 0.0])
+        tracker.update_from_public_history(turn, ht)
+
+    learned_agg = tracker.weights[1]
+    assert learned_agg > tracker.prior[1]
+
+    # Soft carryover across round boundary
+    tracker.reset(preserve_session=True, carryover=0.65)
+    assert tracker._cached_action_probs is None
+    assert tracker._cached_turn is None
+    assert tracker._last_observed_turn == -1
+    assert tracker.weights[1] > tracker.prior[1], "Soft session carryover lost aggressive posterior"
+    assert tracker.weights[1] < learned_agg, "Soft session carryover did not decay toward prior"
+
+    # Full reset clears back to prior
+    tracker.reset(preserve_session=False)
+    assert tracker.weights == list(tracker.prior)
+
+
 def test_05_portfolio_search_latency(loaded_models):
     """5. Latency Check: Portfolio + Soft-Minimax search adds < 5 ms overhead."""
     actor, belief, device = loaded_models

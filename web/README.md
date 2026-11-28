@@ -15,7 +15,7 @@ The interface supports two execution architectures depending on your setup:
 | **Python / C++ Required** | **No** (Zero backend) | **Yes** (Python 3.9+, PyTorch, C++17 extension) |
 | **Inference Engine** | ONNX Runtime Web (WebGPU / WASM) | Native PyTorch + C++ `VecUnoEnv` |
 | **Model Execution** | **Client-side** (User's GPU via WebGPU, or WASM CPU fallback) | **Server-side** (Host CUDA, Apple Silicon MPS, or CPU) |
-| **Search Capabilities** | In-browser 3-style Risk-Averse Portfolio Search (device-budgeted: 192 worlds on WebGPU, 48 on WASM) | Full `AtaraxosUnoAgent` (endgame PDCFR+ solver, online Bayesian style tracker, all ablation modes) |
+| **Search Capabilities** | In-browser Web Worker 3-style Risk-Averse Portfolio Search with cross-round style tracking (WebGPU: 512 worlds / 14 plies, WASM: 96 worlds / 8 plies) | Full `AtaraxosUnoAgent` (endgame PDCFR+ solver, online Bayesian style tracker, all ablation modes) |
 | **Static Hosting** | **Supported** (GitHub Pages, Cloudflare Pages, `npx serve`) | Requires a running Python host process |
 | **Network Requests** | **None during gameplay** (Models download once and cache locally in IndexedDB) | HTTP `POST /api/predict_choice` per bot turn |
 
@@ -61,10 +61,9 @@ All web models are stored in `web/model/` and tracked in the repository:
 
 | Model Asset | File Size | Architecture & Role |
 | :--- | :--- | :--- |
-| `ataraxos_actor.onnx` | 8.58 MB | FP32 `UnoActorNet` policy (61 actions) & WDL value head |
-| `ataraxos_critic.onnx` | 8.38 MB | FP32 `UnoQCriticNet` state-action leaf evaluator |
-| `belief_enc.onnx` | 2.62 MB | Board & history context encoder for belief generation |
-| `belief_dec.onnx` | 6.65 MB | Autoregressive descending multiset decoder |
+| `ataraxos_actor.onnx` | 8.58 MB | FP32 `UnoActorNet` policy (61 actions) & WDL value head (leaf evaluator) |
+| `belief_enc.onnx` | 2.62 MB | Board & history context encoder for belief world sampling & X-Ray |
+| `belief_dec.onnx` | 6.65 MB | Autoregressive descending multiset decoder for belief world sampling & X-Ray |
 
 ### Re-Exporting Models & Parity Verification
 To re-export ONNX assets from PyTorch checkpoints and run bit-for-bit parity tests:

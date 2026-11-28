@@ -451,6 +451,7 @@ def main():
     parser.add_argument("--belief", type=str, default="runs/belief_20m/best.pt", help="Path to belief checkpoint")
     parser.add_argument("--output-dir", type=str, default="web/model", help="Target output directory")
     parser.add_argument("--weight-int8", action="store_true", help="Also generate weight-only INT8 quantized actor ONNX")
+    parser.add_argument("--export-critic", action="store_true", help="Also export optional ataraxos_critic.onnx (unused by browser client)")
     parser.add_argument("--skip-belief", action="store_true", help="Skip belief net export")
     parser.add_argument("--skip-parity", action="store_true", help="Skip 100-state parity test")
     args = parser.parse_args()
@@ -500,8 +501,8 @@ def main():
     actor_size_mb = actor_onnx_path.stat().st_size / (1024 * 1024)
     print(f"Exported ataraxos_actor.onnx: {actor_size_mb:.2f} MB.")
 
-    # 3. Export UnoQCriticNet
-    if "critic_state_dict" in ckpt or "critic" in ckpt:
+    # 3. Export Optional UnoQCriticNet
+    if args.export_critic and ("critic_state_dict" in ckpt or "critic" in ckpt):
         print(f"\n2. Loading UnoQCriticNet from {args.blueprint}...")
         critic = UnoQCriticNet()
         raw_critic = ckpt.get("critic_state_dict", ckpt.get("critic", ckpt))

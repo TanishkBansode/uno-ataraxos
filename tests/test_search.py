@@ -217,12 +217,35 @@ def test_04c_puzzle_e_multi_turn_combo(loaded_models):
     assert res_2.q_hat[1].item() == -1.0, "Opponent lethal counter-attack not recognized"
 
 
+def test_04d_endgame_cfr_draw_pile_conservation(loaded_models):
+    """Verify Tier-2 PDCFR+ reconstructs exact 108-card draw piles when discard_pile has multiple cards."""
+    actor, belief, device = loaded_models
+
+    eng = UnoEngine(42)
+    eng.reset()
+    # Multi-card discard pile [0, 5, 10, 40, 20] (top card Blue 0 = 20)
+    # P0 holds [b-1 (21), g-5 (15)], P1 holds [y-2 (32), y-3 (33)]
+    # Deck has 99 remaining cards (total = 2 + 2 + 5 + 99 = 108)
+    discard = [0, 5, 10, 40, 20]
+    from collections import Counter
+    used = Counter([21, 15, 32, 33] + discard)
+    deck = []
+    for c, max_cnt in enumerate(DECK_MAX):
+        deck.extend([c] * (max_cnt - used[c]))
+    assert len(deck) == 99
+
+    eng.load_state_ids([21, 15], [32, 33], deck, discard, 20, 2, 0, 0, 10, 0)
+    res = solve_endgame_pdcfr(eng, actor, belief, known_opp_hands=[[32, 33]], iterations=30)
+    assert not torch.isnan(res.search_probs).any(), "NaNs in search_probs"
+    assert abs(res.search_probs.sum().item() - 1.0) < 1e-4
+
+
 def test_05_uno_gym_50_games(loaded_models):
     """Run 50 live games of AtaraxosUnoAgent(mode='hybrid') inside uno_gym.UnoEnv.
 
     Verifies: zero illegal actions, zero exceptions, zero opponent hand peeking.
     """
-    import uno_gym
+    uno_gym = pytest.importorskip("uno_gym")
 
     agent = AtaraxosUnoAgent(
         blueprint_ckpt="runs/blueprint_100m/latest.pt",

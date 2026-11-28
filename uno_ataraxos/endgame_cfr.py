@@ -182,9 +182,8 @@ def solve_endgame_pdcfr(
     my_counts = [0] * 54
     for c in my_hand_ids:
         my_counts[c] += 1
-    disc_counts = [0] * 54
-    for c in root_engine.get_public_discard():
-        disc_counts[c] += 1
+    # get_public_discard() already returns a 54-element histogram of counts
+    disc_counts = list(root_engine.get_public_discard())
 
     distinct_draw_piles = []
     for h in distinct_opp_hands:

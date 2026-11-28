@@ -243,6 +243,23 @@ def main():
         assert final_ac["depth"] == 14
         print("✓ Sequential No-Parameter-Bleed Test PASSED: final 'auto' call retains 100% exact Ablation B parameters!")
 
+        print("\n--- 3b. Testing Privacy-Preserving opp_hand_count Payload (No hands_0) ---")
+        private_state = dict(sample_state)
+        private_state.pop("hands_0")
+        private_state["opp_hand_count"] = 5
+        priv_body = json.dumps({"state": private_state, "mode": "auto"}).encode("utf-8")
+        priv_req = urllib.request.Request(
+            f"{base_url}/api/predict_choice",
+            data=priv_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(priv_req, timeout=10) as resp:
+            assert resp.status == 200
+            priv_res = json.loads(resp.read().decode())
+            assert "action_key" in priv_res
+            print(f"✓ Privacy-preserving opp_hand_count payload PASSED -> {priv_res['action_key']}")
+
         print("\n--- 4. Testing ONNX vs PyTorch Blueprint 100M Parity ---")
         import torch
         import onnxruntime as ort

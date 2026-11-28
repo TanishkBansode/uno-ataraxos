@@ -32,10 +32,17 @@ class OnlineOpponentTracker:
         self._cached_action_probs: Optional[torch.Tensor] = None  # [3, 61] float tensor
         self._last_observed_turn: int = -1
 
-    def reset(self) -> None:
-        """Reset tracker state at the start of each game."""
-        self.weights = list(self.prior)
-        self.ema_surprisal = 0.5
+    def reset(self, preserve_session: bool = False, carryover: float = 0.65) -> None:
+        """Reset per-game turn cache, optionally preserving a decayed style posterior across rounds."""
+        if preserve_session:
+            c = min(1.0, max(0.0, float(carryover)))
+            blended = [c * float(w) + (1.0 - c) * float(p) for w, p in zip(self.weights, self.prior)]
+            total = sum(blended)
+            self.weights = [b / total for b in blended] if total > 1e-9 else list(self.prior)
+            self.ema_surprisal = c * float(self.ema_surprisal) + (1.0 - c) * 0.5
+        else:
+            self.weights = list(self.prior)
+            self.ema_surprisal = 0.5
         self._cached_turn = None
         self._cached_action_probs = None
         self._last_observed_turn = -1

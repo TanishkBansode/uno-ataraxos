@@ -96,7 +96,8 @@ class AtaraxosUnoAgent:
         self.bp_floor = bp_floor if bp_floor is not None else loaded_cfg.get("bp_floor", 0.03)
         self.eb_shrink = eb_shrink if eb_shrink is not None else loaded_cfg.get("eb_shrink", 1.0)
         self.max_total_worlds = max_total_worlds if max_total_worlds is not None else loaded_cfg.get("max_total_worlds", 768)
-        self.leaf_eval = leaf_eval if leaf_eval is not None else loaded_cfg.get("leaf_eval", "critic")
+        default_leaf = "critic" if critic_ckpt is not None else "wdl"
+        self.leaf_eval = leaf_eval if leaf_eval is not None else loaded_cfg.get("leaf_eval", default_leaf)
 
         self.iterations = iterations
         self.M_max = M_max
@@ -147,6 +148,16 @@ class AtaraxosUnoAgent:
         # Move & Provenance History Tracker
         self.last_result: Optional[SearchResult] = None
         self._last_discard_len: int = 0
+        self._ug_prev_turn: int = -1
+        self._ug_prev_discard: List[str] = []
+        self._ug_prev_opp_len: int = 7
+        self._ug_prev_color: int = 0
+        self._ug_prev_stack: int = 0
+        self._ug_last_my_action: Optional[int] = None
+        self._ug_history_events: List[List[int]] = []
+        self._ug_last_pool: List[int] = [0] * 54
+        self._ug_draws_since: List[int] = [0, 0]
+        self._ug_known_drawn: List[List[int]] = [[0] * 54, [0] * 54]
 
         # Prime PyTorch MPS/CUDA kernel caches
         if warmup:
@@ -175,12 +186,22 @@ class AtaraxosUnoAgent:
             elif self.device.type == "cuda":
                 torch.cuda.synchronize()
 
-    def reset(self):
+    def reset(self, preserve_opponent: bool = False):
         """Reset internal history and agent state for a new game."""
         self.last_result = None
         self._last_discard_len = 0
+        self._ug_prev_turn = -1
+        self._ug_prev_discard = []
+        self._ug_prev_opp_len = 7
+        self._ug_prev_color = 0
+        self._ug_prev_stack = 0
+        self._ug_last_my_action = None
+        self._ug_history_events = []
+        self._ug_last_pool = [0] * 54
+        self._ug_draws_since = [0, 0]
+        self._ug_known_drawn = [[0] * 54, [0] * 54]
         self.internal_eng.reset()
-        self.opp_tracker.reset()
+        self.opp_tracker.reset(preserve_session=preserve_opponent)
 
     def act_from_engine(
         self,
@@ -359,6 +380,76 @@ class AtaraxosUnoAgent:
         h0 = my_hand_str if player_id == 0 else dummy_opp_hand
         h1 = dummy_opp_hand if player_id == 0 else my_hand_str
 
+        # Reconstruct public history & reshuffle provenance from observed deltas (zero peeking)
+        if turn_count < self._ug_prev_turn or turn_count == 0:
+            self._ug_prev_turn = -1
+            self._ug_prev_discard = []
+            self._ug_prev_opp_len = opp_hand_len
+            self._ug_prev_color = active_color
+            self._ug_prev_stack = stack
+            self._ug_last_my_action = None
+            self._ug_history_events = []
+            self._ug_last_pool = [0] * 54
+            self._ug_draws_since = [0, 0]
+            self._ug_known_drawn = [[0] * 54, [0] * 54]
+
+        opp_id = 1 - player_id
+        if self._ug_prev_turn < 0 and turn_count > 0:
+            # Joined mid-game or after opponent's opening move(s)
+            init_plays = discard_pile_str[1:]
+            init_draws = max(0, turn_count - len(init_plays))
+            c_track = active_color
+            for _ in range(init_draws):
+                self._ug_history_events.append([opp_id, 60, c_track, 0, 1])
+            for p_str in init_plays:
+                aid = ua.action_name_to_id(p_str)
+                if aid >= 0:
+                    self._ug_history_events.append([opp_id, aid, c_track, 0, 0])
+                    c_track = col_map.get(p_str[0], c_track)
+        elif self._ug_prev_turn >= 0 and turn_count > self._ug_prev_turn:
+            # Record our own previous move if we haven't yet
+            if self._ug_last_my_action is not None:
+                my_act = self._ug_last_my_action
+                drawn_cnt = min(16, max(1, self._ug_prev_stack)) if my_act == 60 else 0
+                self._ug_history_events.append([
+                    player_id, my_act, self._ug_prev_color, min(16, self._ug_prev_stack), drawn_cnt
+                ])
+                if my_act == 60:
+                    self._ug_draws_since[player_id] += drawn_cnt
+
+            # Detect reshuffle if discard_pile shrank
+            new_plays: List[str]
+            if len(discard_pile_str) < len(self._ug_prev_discard):
+                self._ug_last_pool = [0] * 54
+                for d_str in self._ug_prev_discard[:-1]:
+                    aid = ua.action_name_to_id(d_str)
+                    if aid >= 0:
+                        cid = aid if aid < 52 else (52 if aid < 56 else 53)
+                        self._ug_last_pool[cid] += 1
+                self._ug_draws_since = [0, 0]
+                self._ug_known_drawn = [[0] * 54, [0] * 54]
+                new_plays = discard_pile_str[1:]
+            else:
+                start_idx = len(self._ug_prev_discard) + (1 if (self._ug_last_my_action is not None and self._ug_last_my_action < 60) else 0)
+                new_plays = discard_pile_str[start_idx:]
+
+            # Any intermediate turns beyond our own move and new_plays were opponent draws
+            opp_turns = max(0, (turn_count - self._ug_prev_turn) - (1 if self._ug_last_my_action is not None else 0))
+            opp_draw_turns = max(0, opp_turns - len(new_plays))
+            c_track = self._ug_prev_color
+            for _ in range(opp_draw_turns):
+                est_draw = max(1, self._ug_prev_stack) if self._ug_prev_stack > 0 else 1
+                self._ug_history_events.append([opp_id, 60, c_track, min(16, self._ug_prev_stack), min(16, est_draw)])
+                self._ug_draws_since[opp_id] += est_draw
+            for p_str in new_plays:
+                aid = ua.action_name_to_id(p_str)
+                if aid >= 0:
+                    self._ug_history_events.append([opp_id, aid, c_track, 0, 0])
+                    c_track = col_map.get(p_str[0], c_track)
+
+            if len(self._ug_history_events) > 48:
+                self._ug_history_events = self._ug_history_events[-48:]
+
         # Load into internal UnoEngine
         self.internal_eng.load_state(
             h0,
@@ -372,9 +463,27 @@ class AtaraxosUnoAgent:
             turn_count,
             consecutive_passes,
         )
+        if self._ug_history_events:
+            self.internal_eng.set_history_events(self._ug_history_events)
+        if sum(self._ug_last_pool) > 0:
+            self.internal_eng.set_reshuffle_provenance(
+                self._ug_last_pool,
+                self._ug_draws_since[0],
+                self._ug_draws_since[1],
+                self._ug_known_drawn[0],
+                self._ug_known_drawn[1],
+            )
 
         # 2. Select Action via act_from_engine
         chosen_action, _ = self.act_from_engine(self.internal_eng, deterministic=deterministic)
+
+        self._ug_prev_turn = turn_count
+        self._ug_prev_discard = list(discard_pile_str)
+        self._ug_prev_opp_len = opp_hand_len
+        self._ug_prev_color = active_color
+        self._ug_prev_stack = stack
+        self._ug_last_my_action = chosen_action
+
         return chosen_action
 
     def __call__(self, obs: Dict[str, np.ndarray]) -> np.ndarray:

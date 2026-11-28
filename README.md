@@ -6,9 +6,9 @@
   <a href="https://tanishkbansode.github.io/uno-ataraxos/">
     <img src="https://img.shields.io/badge/▶_Play_Live_in_Browser-GitHub_Pages-00C853?style=for-the-badge" alt="Play Live"/>
   </a>
-  <img src="https://img.shields.io/badge/Pytest_Suite-72%2F72_Passing-blue?style=for-the-badge" alt="Tests"/>
+  <img src="https://img.shields.io/badge/Pytest_Suite-74%2F74_Passing-blue?style=for-the-badge" alt="Tests"/>
   <img src="https://img.shields.io/badge/C%2B%2B17_Engine-7.8M_Steps%2Fsec-orange?style=for-the-badge" alt="Simulator Speed"/>
-  <img src="https://img.shields.io/badge/Browser_Models-26.2_MB_Total-purple?style=for-the-badge" alt="Model Size"/>
+  <img src="https://img.shields.io/badge/Browser_Models-17.8_MB_Total-purple?style=for-the-badge" alt="Model Size"/>
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@ Ataraxos-UNO is a deep reinforcement learning and test-time search system for tw
 
 The agent pairs a 100M-step self-play blueprint with an autoregressive belief network and **risk-averse portfolio search** (evaluating candidate moves against conservative, soft-minimax weighted opponent styles), achieving a **66.0% win rate against hand-crafted expert heuristic bots** in duplicate tournaments.
 
-Unlike standard web demos that only execute passive neural forward passes, Ataraxos-UNO runs the **entire test-time search loop**—including exact reshuffle provenance tracking, belief world sampling, and 192 parallel rollouts—**100% client-side in the browser** with bit-for-bit parity against the C++ training engine, requiring zero backend servers or external API dependencies.
+Unlike standard web demos that only execute passive neural forward passes, Ataraxos-UNO runs the **entire test-time search loop**—including exact reshuffle provenance tracking, neural belief world sampling (`uniformMix = 0.30` with provenance-exact hypergeometric fallback), persistent cross-round style tracking, and up to **512 parallel rollouts inside a non-blocking Web Worker**—**100% client-side in the browser** with bit-for-bit parity against the C++ training engine, requiring zero backend servers or external API dependencies.
 
 - **Compute Efficiency:** The full 100M-step self-play blueprint (~2.45M complete games) trains in **~3.5 hours on a single CUDA GPU** or **~5 hours on Apple Silicon MPS**, powered by the 7.8M SPS C++ vectorized simulator (`VecUnoEnv`).
 - **Solving Rollout Overfitting:** Naive single-policy search assumed opponents would hoard Wilds and respect stack counters like the equilibrium blueprint, making it fragile against aggressive heuristic play. Ataraxos-UNO solves this via a **3-style opponent portfolio rollout** (Blueprint, Aggressive, Unpredictable) with entropic soft-minimax aggregation ($\gamma = 4.0$), turning a net loss into a **+5.0% boost against Expert heuristics** ([ablation details →](docs/RESEARCH.md#6-solving-rollout-overfitting-2400-game-controlled-ablation)).
@@ -82,15 +82,15 @@ In perfect-information games like Chess, a superhuman engine will win ~100% of m
 - **Deal Stochasticity:** If a player is dealt seven disconnected number cards and the opponent is dealt two `Skip`s and two `+4`s, optimal game theory cannot rewrite the deal. An unwinnable opening hand is unwinnable. In a single casual game, variance dominates; over a 50-game duplicate match, the AI's card counting, voluntary hoarding, and risk-averse portfolio search reliably prevail.
 - **Current Technical Limitations:**
   - **1v1 Scope Only:** The engine strictly models heads-up play and does not support 3–4 player table dynamics, turn reversal rings, or multi-agent kingmaking.
-  - **Static Portfolio Rollouts:** The client-side search uses a fixed 3-style rollout distribution (Blueprint, Aggressive, Noisy) rather than online Bayesian parameter updates.
-  - **Compute Budgets in Browser:** In-browser search is capped at 192 worlds on WebGPU and 48 worlds on WASM to maintain responsive interactive play under 150 ms on WebGPU (~250 ms on WASM).
+  - **Cross-Round Portfolio Search:** The client-side search runs in a dedicated Web Worker with persistent cross-round style tracking (Blueprint, Aggressive, Noisy) rather than resetting cold each hand.
+  - **Compute Budgets in Browser:** In-browser search runs up to 512 worlds (`depth = 14`) on WebGPU and 96 worlds (`depth = 8`) on WASM inside a non-blocking Web Worker (with 192 / 48 main-thread fallback).
 
 ---
 
 ## Quickstart
 
 ### 1. Play in Browser (Zero Setup)
-Open **[https://tanishkbansode.github.io/uno-ataraxos/](https://tanishkbansode.github.io/uno-ataraxos/)** in any modern web browser. The ~26 MB ONNX models download once, cache locally in IndexedDB, and run client-side on WebGPU/WASM with zero server dependencies.
+Open **[https://tanishkbansode.github.io/uno-ataraxos/](https://tanishkbansode.github.io/uno-ataraxos/)** in any modern web browser. The ~17.8 MB runtime ONNX models (`ataraxos_actor.onnx` + `belief_enc/dec.onnx`) download once, cache locally in IndexedDB, and run client-side on WebGPU/WASM with zero server dependencies.
 
 ---
 

@@ -470,3 +470,23 @@ export class AtaraxosFeatureTracker {
     return mask;
   }
 }
+
+/**
+ * Exact reshuffle-provenance-aware eligible opponent card pool matching Python compute_eligible().
+ * When opponent draws since reshuffle == 0, recycled cards remaining cannot be in opponent's hand.
+ */
+export function computeEligible(cardFeatures, globalFeatures) {
+  const oppDraws = Math.round(globalFeatures[8] * 20.0);
+  const isZeroDraws = oppDraws === 0;
+  const eligible = new Uint8Array(54);
+  for (let c = 0; c < 54; c++) {
+    const unseen = Math.round(cardFeatures[c * 7 + 2]);
+    if (isZeroDraws) {
+      const recRem = Math.round(cardFeatures[c * 7 + 3]);
+      eligible[c] = Math.max(0, unseen - recRem);
+    } else {
+      eligible[c] = Math.max(0, unseen);
+    }
+  }
+  return eligible;
+}

@@ -278,7 +278,7 @@ def run_stage_1(
             eta=cfg["eta"],
             tau=cfg["tau"],
             max_total_worlds=768,
-            leaf_eval="critic",
+            leaf_eval="wdl",
             warmup=False,
         )
 
@@ -395,7 +395,7 @@ def run_stage_2(
             eta=cfg["eta"],
             tau=cfg["tau"],
             max_total_worlds=768,
-            leaf_eval="critic",
+            leaf_eval="wdl",
             warmup=False,
         )
 
@@ -482,7 +482,7 @@ def run_tier1_vs_hybrid(
         eta=winner_cfg["eta"],
         tau=winner_cfg["tau"],
         max_total_worlds=768,
-        leaf_eval="critic",
+        leaf_eval="wdl",
         warmup=False,
     )
 
@@ -499,7 +499,7 @@ def run_tier1_vs_hybrid(
         eta=winner_cfg["eta"],
         tau=winner_cfg["tau"],
         max_total_worlds=768,
-        leaf_eval="critic",
+        leaf_eval="wdl",
         iterations=150,
         M_max=16,
         warmup=False,
@@ -614,7 +614,7 @@ def main():
         "eb_shrink": winner["eb_shrink"],
         "eta": winner["eta"],
         "tau": winner["tau"],
-        "leaf_eval": "critic",
+        "leaf_eval": "wdl",
         "max_total_worlds": 768,
         "K": 128,
         "iterations": 150,

@@ -352,18 +352,42 @@ def ataraxos_mmd_search(
         leaf_ht = torch.from_numpy(obs["history_tokens"][leaf_indices]).to(device)
         leaf_mask = torch.from_numpy(obs["legal_mask"][leaf_indices]).to(device)
 
+        curr_p = obs["current_player"][leaf_indices]
         with torch.no_grad(), torch.autocast(device_type=device_type, dtype=torch.bfloat16):
             if leaf_eval == "critic" and q_critic_net is not None:
                 leaf_oh = torch.from_numpy(obs["opp_hand_counts"][leaf_indices]).to(device)
                 q_leaf = q_critic_net(leaf_cf, leaf_oh, leaf_gf, leaf_ht)
                 logits_leaf, _ = actor_net(leaf_cf, leaf_gf, leaf_ht)
-                probs_leaf = masked_log_softmax(logits_leaf.float(), leaf_mask).exp()
+                logits_leaf_f = logits_leaf.float()
+                probs_leaf = masked_log_softmax(logits_leaf_f, leaf_mask).exp()
+
+                # Align opponent leaf action distribution with each slot's portfolio style
+                if use_portfolio:
+                    is_opp_leaf = (curr_p != root_player)
+                    if is_opp_leaf.any():
+                        opp_leaf_idx = np.where(is_opp_leaf)[0]
+                        opp_leaf_styles = slot_styles_np[leaf_indices[opp_leaf_idx]]
+
+                        # Style 1: Aggressive No-VDraw (mask voluntary draw when a card is playable)
+                        m1_leaf = (opp_leaf_styles == 1)
+                        if m1_leaf.any():
+                            idx1 = torch.from_numpy(opp_leaf_idx[m1_leaf]).to(device)
+                            agg_mask = leaf_mask[idx1].clone()
+                            can_play = agg_mask[:, :60].any(dim=-1)
+                            agg_mask[can_play, 60] = False
+                            probs_leaf[idx1] = masked_log_softmax(logits_leaf_f[idx1], agg_mask).exp()
+
+                        # Style 2: Unpredictable High-Temp (softmax temp = 2.0)
+                        m2_leaf = (opp_leaf_styles == 2)
+                        if m2_leaf.any():
+                            idx2 = torch.from_numpy(opp_leaf_idx[m2_leaf]).to(device)
+                            probs_leaf[idx2] = masked_log_softmax(logits_leaf_f[idx2] / 2.0, leaf_mask[idx2]).exp()
+
                 v_leaf = (probs_leaf * q_leaf).sum(dim=-1).cpu().numpy()
             else:
                 _, wdl_leaf = actor_net(leaf_cf, leaf_gf, leaf_ht)
                 v_leaf = wdl_expected_value(wdl_leaf.float()).cpu().numpy()
 
-        curr_p = obs["current_player"][leaf_indices]
         signs = np.where(curr_p == root_player, 1.0, -1.0).astype(np.float32)
         root_values[leaf_indices] = signs * v_leaf.astype(np.float32)
 

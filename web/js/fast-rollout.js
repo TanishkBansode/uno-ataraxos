@@ -44,7 +44,8 @@ export function shuffleArray(arr, rng) {
  */
 export class FastUnoEnv {
   constructor(seed = 42) {
-    this.rng = mulberry32(seed);
+    this._seed = seed >>> 0;
+    this.rng = mulberry32(this._seed);
     this.hands = [[], []]; // Card IDs (0..53)
     this.deck = []; // Card IDs (0..53)
     this.discardPile = []; // Action IDs (0..59)
@@ -60,8 +61,7 @@ export class FastUnoEnv {
   }
 
   clone() {
-    const env = new FastUnoEnv();
-    env.rng = this.rng;
+    const env = new FastUnoEnv((this._seed + this.turnCount * 10007 + 1) >>> 0);
     env.hands = [this.hands[0].slice(), this.hands[1].slice()];
     env.deck = this.deck.slice();
     env.discardPile = this.discardPile.slice();

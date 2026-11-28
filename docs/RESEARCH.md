@@ -23,7 +23,7 @@ $$\Gamma = \langle \mathcal{N}, \mathcal{S}, (\mathcal{A}_i)_{i \in \mathcal{N}}
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
 │  1. C++17 Vectorized Engine (VecUnoEnv)                                  │
-│     • 7.80M steps/sec on Apple Silicon • Exact 10,000-game parity vs uno-gym  │
+│     • ~7.1–7.8M steps/sec on Apple Silicon • Exact C++/JS parity         │
 │     • Tracks 48-move history + exact post-reshuffle card provenance      │
 └────────────────────────────────────┬─────────────────────────────────────┘
                                      ▼
@@ -63,12 +63,12 @@ Replaces quadratic self-attention over fixed card tokens with a specialized hybr
    - **Policy Head:** 61 masked logits (40 colored numbers, 12 colored action cards, 4 declared-color Wilds, 4 declared-color Wild `+4`s, 1 draw action).
    - **WDL Head:** Auxiliary 3-class distribution (Win / Draw / Loss) predicting game outcomes.
 
-### 3.2 Full-Information Critic Network (`UnoQCriticNet` — 2.11M Parameters)
-Used exclusively during self-play training for low-variance variance-reduced policy optimization (VRPO):
+### 3.2 Full-Information Critic Network (`UnoQCriticNet` — 2.19M Parameters)
+Used during self-play training for low-variance variance-reduced policy optimization (VRPO):
 - Receives the actor's imperfect-information state **plus** the ground-truth opponent hand vector $(54 \times 1)$.
 - Outputs 61 state-action values $Q(s, a)$ evaluated under full information.
 
-### 3.3 Autoregressive Generative Belief Network (`UnoBeliefNet` — 2.38M Parameters)
+### 3.3 Autoregressive Generative Belief Network (`UnoBeliefNet` — 2.42M Parameters)
 Models the posterior probability over the opponent's hidden hand:
 
 $$p(\mathcal{H}_{-i} \mid s_i)$$

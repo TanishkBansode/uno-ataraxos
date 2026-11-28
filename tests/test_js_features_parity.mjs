@@ -6,6 +6,7 @@ import {
   AtaraxosFeatureTracker,
   CARD_NAMES,
   ACTION_NAMES,
+  computeEligible,
 } from "../web/js/ataraxos-features.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -63,6 +64,19 @@ for (const game of games) {
       stack: step.stack,
       availableDrawCount: step.available_draw_count,
     });
+
+    // 1b. Validate computeEligible provenance bounds against ground-truth opponent hand
+    const oppHand = currP === 0 ? step.hand_1 : step.hand_0;
+    const oppCounts = new Uint8Array(54);
+    for (const c of oppHand) oppCounts[c]++;
+    const eligible = computeEligible(cf, gf);
+    for (let c = 0; c < 54; c++) {
+      if (oppCounts[c] > eligible[c]) {
+        throw new Error(
+          `Game ${game.game_idx} Step ${step.step_num}: computeEligible violated at card ${c}: opp=${oppCounts[c]} > eligible=${eligible[c]}`,
+        );
+      }
+    }
 
     // 2. Validate against expected C++ tensors
     const expCf = step.expected.card_features.flat();

@@ -18,7 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 import os
@@ -261,15 +261,20 @@ class AtaraxosUnoServer:
         # Build UnoEngine from state
         eng = UnoEngine(42)
 
-        # 1. Extract hands
-        h0_raw = state_data.get("hands_0", state_data.get("hand_0", []))
-        h1_raw = state_data.get("hands_1", state_data.get("hand_1", []))
+        # 1. Extract hands (accepts either private hand list or privacy-preserving opp_hand_count)
+        current_player = int(state_data.get("current_player", 1))
+        h0_raw = state_data.get("hands_0", state_data.get("hand_0", None))
+        h1_raw = state_data.get("hands_1", state_data.get("hand_1", None))
+        opp_hand_count = state_data.get("opp_hand_count", None)
+        if h0_raw is None:
+            h0_raw = [0] * int(opp_hand_count) if (current_player == 1 and opp_hand_count is not None) else []
+        if h1_raw is None:
+            h1_raw = [0] * int(opp_hand_count) if (current_player == 0 and opp_hand_count is not None) else []
         deck_count = int(state_data.get("deck_count", state_data.get("deck_len", 40)))
         discard_raw = state_data.get("discard_pile", state_data.get("played_cards", []))
         target_raw = state_data.get("target", "r-0")
         active_color = int(state_data.get("active_color", 0))
         stack = int(state_data.get("stack", 0))
-        current_player = int(state_data.get("current_player", 1))
         turn_count = int(state_data.get("turn_count", 0))
         consecutive_passes = int(state_data.get("consecutive_passes", 0))
 
@@ -495,7 +500,23 @@ class AtaraxosHttpHandler(SimpleHTTPRequestHandler):
         path = parsed.path
 
         if path in ("/api/predict_choice", "/predict"):
-            content_length = int(self.headers.get("Content-Length", 0))
+            try:
+                content_length = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": "Invalid Content-Length"}).encode("utf-8"))
+                return
+
+            max_body_bytes = 1_048_576  # 1 MB
+            if content_length < 0 or content_length > max_body_bytes:
+                self.send_response(413 if content_length > max_body_bytes else 400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": "Request payload out of bounds"}).encode("utf-8"))
+                return
+
             body_bytes = self.rfile.read(content_length)
 
             try:
@@ -515,13 +536,13 @@ class AtaraxosHttpHandler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps(result).encode("utf-8"))
 
-            except Exception as e:
+            except Exception:
                 import traceback
                 traceback.print_exc()
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                err_payload = {"error": str(e), "__error__": str(e)}
+                err_payload = {"error": "Internal inference error", "__error__": "Internal inference error"}
                 self.wfile.write(json.dumps(err_payload).encode("utf-8"))
             return
 
@@ -560,7 +581,7 @@ def run_server():
         def __init__(self, *h_args, **h_kwargs):
             super().__init__(*h_args, directory=str(static_path), **h_kwargs)
 
-    httpd = HTTPServer((args.host, args.port), CustomHandler)
+    httpd = ThreadingHTTPServer((args.host, args.port), CustomHandler)
     print(f"\n=======================================================")
     print(f"🚀 Ataraxos-UNO Server running at http://{args.host}:{args.port}")
     print(f"📁 Serving static assets from: {static_path}")
