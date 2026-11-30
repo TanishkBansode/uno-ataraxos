@@ -1,10 +1,10 @@
-// Client-Side In-Browser Ataraxos Risk-Averse Portfolio Search Engine
-// Implements exact Update-Equivalence Tabular MMD Search with:
+// Client-Side In-Browser Ataraxos Portfolio Search Engine
+// Implements Update-Equivalence Tabular MMD Search with:
 // 1. 3-Style Opponent Portfolio: Blueprint (0.45), Aggressive No-VDraw (0.35), Noisy (0.20)
 // 2. Cross-round persistent Bayesian opponent style tracking (soft carryover across rounds)
-// 3. Soft-Minimax Risk-Averse Aggregation with gamma = 4.0
+// 3. Bayesian Posterior EV Aggregation (riskGamma = 0.0, with soft-minimax support for gamma > 0)
 // 4. Empirical-Bayes signal/noise shrinkage filter
-// 5. Closed-form MMD policy improvement with eta = 8.0, tau = 0.002, bp_floor = 0.03
+// 5. Closed-form MMD policy improvement with eta = 24.0, tau = 0.002, bp_floor = 0.03
 // 6. Automatic Context & Device-Aware World Budgeting:
 //    - Web Worker WebGPU: 512 worlds / 14 plies (WASM: 96 worlds / 8 plies)
 //    - Main-thread fallback WebGPU: 192 worlds / 10 plies (WASM: 48 worlds / 6 plies)
@@ -317,13 +317,13 @@ export class RiskAverseSearchEngine {
     const minK = inWorker && isWebGPU ? 16 : 8;
     const K_eff = Math.min(maxK, Math.max(minK, Math.floor(maxTotalWorlds / numA)));
 
-    // 3. Sample Opponent Worlds (Neural Belief with uniformMix=0.30 when loaded, else provenance-filtered hypergeom) & Assign Styles
+    // 3. Sample Opponent Worlds (Neural Belief with uniformMix=0.03..0.25 when loaded, else provenance-filtered hypergeom) & Assign Styles
     const excessSurprise = Math.min(
       1.0,
       Math.max(0.0, (this.oppTracker.emaSurprisal - 1.2) / 2.5),
     );
-    const beliefTemp = 1.15 + 0.35 * excessSurprise;
-    const uniformMix = 0.30 + 0.15 * excessSurprise;
+    const beliefTemp = 1.0 + 0.6 * excessSurprise;
+    const uniformMix = 0.03 + 0.22 * excessSurprise;
 
     let sampledOppHands = null;
     let beliefXray = null;
@@ -589,9 +589,9 @@ export class RiskAverseSearchEngine {
       }
     }
 
-    // 7. Soft-Minimax Risk-Averse Aggregation (gamma = 4.0) & Closed-Form MMD Update
-    const riskGamma = 4.0;
-    const eta = 8.0;
+    // 7. Portfolio Value Aggregation (gamma = 0.0 -> posterior EV) & Closed-Form MMD Update
+    const riskGamma = 0.0;
+    const eta = 24.0;
     const tau = 0.002;
     const ebShrink = 1.0;
 
@@ -626,13 +626,18 @@ export class RiskAverseSearchEngine {
         qStyle[s] = counts[s] > 0 ? qStyle[s] / counts[s] : 0;
       }
 
-      // Soft-Minimax aggregation
-      const qMin = Math.min(qStyle[0], qStyle[1], qStyle[2]);
-      let sumExp = 0;
-      for (let s = 0; s < 3; s++) {
-        sumExp += pw[s] * Math.exp(-riskGamma * (qStyle[s] - qMin));
+      if (riskGamma > 0.0) {
+        // Soft-Minimax aggregation
+        const qMin = Math.min(qStyle[0], qStyle[1], qStyle[2]);
+        let sumExp = 0;
+        for (let s = 0; s < 3; s++) {
+          sumExp += pw[s] * Math.exp(-riskGamma * (qStyle[s] - qMin));
+        }
+        qRob[aIdx] = qMin - (1.0 / riskGamma) * Math.log(Math.max(1e-12, sumExp));
+      } else {
+        // Expected value over Bayesian opponent style posterior
+        qRob[aIdx] = pw[0] * qStyle[0] + pw[1] * qStyle[1] + pw[2] * qStyle[2];
       }
-      qRob[aIdx] = qMin - (1.0 / riskGamma) * Math.log(Math.max(1e-12, sumExp));
     }
 
     let vBpRob = 0;
