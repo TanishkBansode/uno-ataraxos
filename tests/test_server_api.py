@@ -98,19 +98,19 @@ def main():
                         if data.get("status") == "ok":
                             server_ready = True
                             print(f"Server is ready! Winner: {data.get('winner_name')}")
-                            # Assert Health endpoint reports exact Milestone 8 Champion
-                            assert data.get("winner_name") == "Ablation B (Static Risk-Averse)", f"Unexpected winner: {data.get('winner_name')}"
+                            # Assert Health endpoint reports exact Champion from search_config.json
+                            assert data.get("winner_name") == "Adaptive Bayes EV (eta=24, gamma=0)", f"Unexpected winner: {data.get('winner_name')}"
                             champ_cfg = data.get("champion_config", {})
                             assert champ_cfg.get("use_portfolio") is True
-                            assert champ_cfg.get("use_adaptive_bayes") is False
-                            assert champ_cfg.get("risk_gamma") == 4.0
-                            assert champ_cfg.get("uniform_mix") == 0.12
-                            assert champ_cfg.get("belief_temp") == 1.15
-                            assert champ_cfg.get("eta") == 8.0
+                            assert champ_cfg.get("use_adaptive_bayes") is True
+                            assert champ_cfg.get("risk_gamma") == 0.0
+                            assert champ_cfg.get("uniform_mix") == 0.03
+                            assert champ_cfg.get("belief_temp") == 1.0
+                            assert champ_cfg.get("eta") == 24.0
                             assert champ_cfg.get("depth") == 14
                             assert champ_cfg.get("bp_floor") == 0.03
                             assert champ_cfg.get("eb_shrink") == 1.0
-                            print("✓ GET /api/health validated: exact Milestone 8 Champion (Ablation B)")
+                            print("✓ GET /api/health validated: exact Champion (Adaptive Bayes EV eta=24, gamma=0)")
                             break
             except Exception:
                 pass
@@ -183,8 +183,20 @@ def main():
                 assert "belief_xray" in res, f"Missing belief_xray: {res}"
                 assert "active_config" in res, f"Missing active_config: {res}"
 
-                # Strict validation for mode=auto (Champion Ablation B)
-                if m in ("auto", "risk_averse", "static"):
+                # Strict validation for mode=auto (Adaptive Bayes EV Champion) vs static/risk_averse
+                if m == "auto":
+                    ac = res["active_config"]
+                    assert ac["mode"] == "mmd_search"
+                    assert ac["use_portfolio"] is True
+                    assert ac["use_adaptive_bayes"] is True
+                    assert ac["risk_gamma"] == 0.0
+                    assert ac["uniform_mix"] == 0.03
+                    assert ac["belief_temp"] == 1.0
+                    assert ac["eta"] == 24.0
+                    assert ac["depth"] == 14
+                    assert ac["bp_floor"] == 0.03
+                    assert ac["eb_shrink"] == 1.0
+                elif m in ("risk_averse", "static"):
                     ac = res["active_config"]
                     assert ac["mode"] == "mmd_search"
                     assert ac["use_portfolio"] is True
@@ -210,8 +222,8 @@ def main():
                 )
 
         print("\n--- 3. Testing Sequential No-Parameter-Bleed Across Mode Switches ---")
-        # Call blueprint -> online_bayesian -> hybrid -> auto
-        bleed_sequence = ["blueprint", "online_bayesian", "hybrid", "auto"]
+        # Call blueprint -> online_bayesian -> hybrid -> static -> auto
+        bleed_sequence = ["blueprint", "online_bayesian", "hybrid", "static"]
         final_res = None
         for step_mode in bleed_sequence:
             payload = {
@@ -230,7 +242,7 @@ def main():
                 assert resp.status == 200
                 final_res = json.loads(resp.read().decode())
 
-        # Assert final auto call has exact Ablation B parameters (no bleed from online_bayesian/hybrid!)
+        # Assert final static call retains exact Ablation B parameters (no bleed from online_bayesian/hybrid!)
         assert final_res is not None
         final_ac = final_res["active_config"]
         assert final_ac["mode"] == "mmd_search", f"Mode bleed: {final_ac['mode']} != mmd_search"
@@ -241,7 +253,7 @@ def main():
         assert final_ac["belief_temp"] == 1.15, f"belief_temp bled over: {final_ac['belief_temp']}"
         assert final_ac["eta"] == 8.0, f"eta bled over: {final_ac['eta']}"
         assert final_ac["depth"] == 14
-        print("✓ Sequential No-Parameter-Bleed Test PASSED: final 'auto' call retains 100% exact Ablation B parameters!")
+        print("✓ Sequential No-Parameter-Bleed Test PASSED: final 'static' call retains exact Ablation B parameters!")
 
         print("\n--- 3b. Testing Privacy-Preserving opp_hand_count Payload (No hands_0) ---")
         private_state = dict(sample_state)

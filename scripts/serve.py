@@ -96,24 +96,44 @@ class AtaraxosUnoServer:
         """Resolve requested mode string to full parameter dict with ZERO parameter bleed."""
         mode_clean = (requested_mode or "auto").strip().lower()
 
-        # 1. Champion: Ablation B (Static Risk-Averse Portfolio)
-        if mode_clean in ("auto", "risk_averse", "static"):
+        # 1. Auto Champion (loaded from runs/search_config.json)
+        if mode_clean == "auto":
             return {
                 "mode": self.search_cfg.get("mode", "mmd_search"),
                 "use_portfolio": self.search_cfg.get("use_portfolio", True),
-                "use_adaptive_bayes": self.search_cfg.get("use_adaptive_bayes", False),
+                "use_adaptive_bayes": self.search_cfg.get("use_adaptive_bayes", True),
                 "portfolio_weights": tuple(self.search_cfg.get("portfolio_weights", [0.45, 0.35, 0.20])),
-                "risk_gamma": float(self.search_cfg.get("risk_gamma", 4.0)),
-                "uniform_mix": float(self.search_cfg.get("uniform_mix", 0.12)),
-                "belief_temp": float(self.search_cfg.get("belief_temp", 1.15)),
+                "risk_gamma": float(self.search_cfg.get("risk_gamma", 0.0)),
+                "uniform_mix": float(self.search_cfg.get("uniform_mix", 0.03)),
+                "belief_temp": float(self.search_cfg.get("belief_temp", 1.0)),
                 "rollout_temp": float(self.search_cfg.get("rollout_temp", 0.0)),
                 "depth": int(self.search_cfg.get("depth", 14)),
                 "bp_floor": float(self.search_cfg.get("bp_floor", 0.03)),
                 "eb_shrink": float(self.search_cfg.get("eb_shrink", 1.0)),
-                "eta": float(self.search_cfg.get("eta", 8.0)),
+                "eta": float(self.search_cfg.get("eta", 24.0)),
                 "tau": float(self.search_cfg.get("tau", 0.002)),
                 "max_total_worlds": int(self.search_cfg.get("max_total_worlds", 512)),
-                "technique_label": "Ablation B: Static Risk-Averse Portfolio (Champion)",
+                "technique_label": self.search_cfg.get("winner_name", "Adaptive Bayes EV (eta=24, gamma=0)"),
+            }
+
+        # 1b. Static Risk-Averse Portfolio (Ablation B)
+        elif mode_clean in ("risk_averse", "static"):
+            return {
+                "mode": "mmd_search",
+                "use_portfolio": True,
+                "use_adaptive_bayes": False,
+                "portfolio_weights": (0.45, 0.35, 0.20),
+                "risk_gamma": 4.0,
+                "uniform_mix": 0.12,
+                "belief_temp": 1.15,
+                "rollout_temp": 0.0,
+                "depth": 14,
+                "bp_floor": 0.03,
+                "eb_shrink": 1.0,
+                "eta": 8.0,
+                "tau": 0.002,
+                "max_total_worlds": 512,
+                "technique_label": "Ablation B: Static Risk-Averse Portfolio",
             }
 
         # 2. Control A: Pure 100M Blueprint
@@ -136,24 +156,24 @@ class AtaraxosUnoServer:
                 "technique_label": "Control A: Pure 100M Blueprint",
             }
 
-        # 3. Ablation C: Adaptive Bayesian Portfolio (Tier-1)
+        # 3. Adaptive Bayesian Portfolio (Tier-1 EV)
         elif mode_clean == "online_bayesian":
             return {
                 "mode": "mmd_search",
                 "use_portfolio": True,
                 "use_adaptive_bayes": True,
-                "portfolio_weights": (0.50, 0.30, 0.20),
-                "risk_gamma": 4.0,
+                "portfolio_weights": (0.45, 0.35, 0.20),
+                "risk_gamma": 0.0,
                 "uniform_mix": None,  # dynamic from tracker
                 "belief_temp": None,  # dynamic from tracker
                 "rollout_temp": 0.0,
                 "depth": 14,
                 "bp_floor": 0.03,
                 "eb_shrink": 1.0,
-                "eta": 8.0,
+                "eta": 24.0,
                 "tau": 0.002,
                 "max_total_worlds": 512,
-                "technique_label": "Ablation C: Adaptive Bayesian Portfolio (Tier-1)",
+                "technique_label": "Adaptive Bayesian Portfolio (Tier-1 EV)",
             }
 
         # 4. Ablation D: Adaptive Bayesian Hybrid (+ Endgame PDCFR+)
