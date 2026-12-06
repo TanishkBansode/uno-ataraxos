@@ -15,6 +15,7 @@ function defaultStats() {
     bestStreak: 0,
     totalTurns: 0,
     fastestWinTurns: null,
+    fastestBotWinTurns: null,
     totalAiDecisions: 0,
     totalAiLatencyMs: 0,
     lastAiLatencyMs: null,
@@ -64,6 +65,12 @@ export function recordMatchResult({ winner, turnCount = 0 }) {
   } else if (winner === "bot") {
     statsState.botWins += 1;
     statsState.currentStreak = 0;
+    if (
+      turns > 0 &&
+      (statsState.fastestBotWinTurns === null || turns < statsState.fastestBotWinTurns)
+    ) {
+      statsState.fastestBotWinTurns = turns;
+    }
   } else {
     statsState.draws += 1;
   }
@@ -227,9 +234,15 @@ export function initStatsDialog({ onReset } = {}) {
       "stat-streak",
       s.bestStreak > 0 ? `${s.currentStreak} / ${s.bestStreak}` : String(s.currentStreak),
     );
+    const labelEl = document.getElementById("stat-fastest-win-label");
+    const useBotFastest = s.fastestWinTurns === null && s.fastestBotWinTurns !== null;
+    if (labelEl) {
+      labelEl.textContent = useBotFastest ? "AI's Fastest Win" : "Your Fastest Win";
+    }
+    const displayTurns = useBotFastest ? s.fastestBotWinTurns : s.fastestWinTurns;
     setText(
       "stat-fastest-win",
-      s.fastestWinTurns !== null ? `${s.fastestWinTurns} turns` : "—",
+      displayTurns !== null ? `${displayTurns} turns` : "—",
     );
 
     setText("stat-backend", formatBackendLabel(s.lastBackend));
