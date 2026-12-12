@@ -11,6 +11,7 @@ Invariants tested:
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import time
 import pytest
 import torch
@@ -28,6 +29,8 @@ from uno_ataraxos.search import ataraxos_mmd_search
 @pytest.fixture(scope="module")
 def loaded_models():
     """Load pretrained sanity blueprint and belief checkpoints."""
+    if not Path("runs/blueprint_100m/latest.pt").is_file() or not Path("runs/belief_20m/best.pt").is_file():
+        pytest.skip("Pretrained checkpoints not downloaded (run scripts/download_checkpoints.py)")
     device = get_device()
     actor = UnoActorNet().to(device)
     bp_data = torch.load("runs/blueprint_100m/latest.pt", map_location=device)

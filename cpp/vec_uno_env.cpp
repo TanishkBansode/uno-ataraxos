@@ -47,8 +47,9 @@ public:
                     task();
                     {
                         std::unique_lock<std::mutex> lock(done_mutex_);
-                        --active_tasks_;
-                        done_cv_.notify_all();
+                        if (--active_tasks_ == 0) {
+                            done_cv_.notify_all();
+                        }
                     }
                 }
             });
@@ -155,6 +156,7 @@ public:
 
     void resize(int new_num_envs) {
         if (new_num_envs == num_envs) return;
+        int old_num_envs = num_envs;
         num_envs = new_num_envs;
         card_features_buf.resize(num_envs * 54 * 7);
         global_features_buf.resize(num_envs * 10);
@@ -166,6 +168,9 @@ public:
         rewards_buf.resize(num_envs);
         dones_buf.resize(num_envs);
         engines.resize(num_envs);
+        for (int i = old_num_envs; i < new_num_envs; ++i) {
+            engines[i].reset(base_seed + static_cast<uint64_t>(i) * 10007ULL + 1ULL);
+        }
     }
 
     void _update_env_buffers(int env_idx) {
@@ -450,13 +455,14 @@ public:
                 int start = static_cast<int>(t * total_slots / n_workers);
                 int end = static_cast<int>((t + 1) * total_slots / n_workers);
 
-                tasks.emplace_back([this, start, end, &root_engine, &worlds, act_ptr, K, root_p, opp_p]() {
+                tasks.emplace_back([this, start, end, &root_engine, &worlds, act_ptr, K, root_p, opp_p, seed]() {
                     for (int slot = start; slot < end; ++slot) {
                         int a_idx = slot / K;
                         int k = slot % K;
 
                         auto& eng = engines[slot];
                         eng = root_engine;
+                        eng.rng.seed(seed + static_cast<uint64_t>(k) * 100003ULL + 7ULL);
                         eng.hands[opp_p] = worlds[k].opp_hand;
                         eng.deck = worlds[k].draw_pile;
 

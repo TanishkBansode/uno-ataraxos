@@ -208,7 +208,7 @@ def ataraxos_mmd_search(
     mag_log_p = uniform_legal_log_probs(legal_mask_t)
 
     # 3. Compute Adaptive World Budget K_eff & Sample Opponent Hands
-    K_eff = min(256, max(32, max_total_worlds // max(1, num_a)))
+    K_eff = min(K, 256, max(32, max_total_worlds // max(1, num_a)))
     opp_hand_size = int(round(gf_np[1] * 20.0))
     sampled_opp = belief_net.sample_opp_hands(
         cf_t, gf_t, ht_t, K=K_eff, temp=belief_temp, uniform_mix=uniform_mix
@@ -425,10 +425,19 @@ def ataraxos_mmd_search(
         adv_mat = root_values_2d - v_bp_k.unsqueeze(0)  # [num_a, K_eff]
         adv_mean = adv_mat.mean(dim=-1)  # [num_a]
 
-    # Paired standard error across all K_eff worlds for empirical-bayes shrinkage
+    # Paired standard error across K_eff worlds for empirical-bayes shrinkage
     v_bp_k = (bp_probs_legal.unsqueeze(-1) * root_values_2d).sum(dim=0)
     adv_mat = root_values_2d - v_bp_k.unsqueeze(0)
-    if K_eff > 1:
+    if use_portfolio:
+        se_sq = torch.zeros_like(adv_mean)
+        for m in range(3):
+            m_mask = torch.from_numpy(world_styles_np == m).to(device)
+            n_m = int(m_mask.sum().item())
+            if n_m > 1:
+                var_m = adv_mat[:, m_mask].var(dim=-1, unbiased=True)
+                se_sq = se_sq + (w_t[m] ** 2) * (var_m / n_m)
+        adv_se = se_sq.clamp_min(0.0).sqrt()
+    elif K_eff > 1:
         adv_se = adv_mat.std(dim=-1, unbiased=True) / math.sqrt(K_eff)
     else:
         adv_se = torch.zeros_like(adv_mean)
@@ -460,7 +469,9 @@ def ataraxos_mmd_search(
     chosen_ply1_opp_pred = None
     if return_ply1_opp_pred and chosen_action in legal_actions:
         c_idx = int(np.where(legal_actions == chosen_action)[0][0])
-        chosen_ply1_opp_pred = ply1_opp_preds_per_action[c_idx]
+        cand_pred = ply1_opp_preds_per_action[c_idx]
+        if cand_pred.sum().item() > 1e-6:
+            chosen_ply1_opp_pred = cand_pred
 
     latency_ms = (time.perf_counter() - t0) * 1000.0
 

@@ -600,6 +600,12 @@ def train(
                 f"V-Draw Rate: {res_expert['voluntary_draw_rate_a']*100:.1f}%"
             )
 
+            if stage == 2:
+                ema_actor.eval()
+                res_ema_expert = evaluate_duplicate(ema_actor, expert_bot, num_decks=num_eval_decks, device=device)
+                metrics_dict["eval/ema_vs_expert"] = res_ema_expert["win_rate_a"]
+                eval_str += f" | EMA vs Expert: {res_ema_expert['win_rate_a']*100:.1f}%"
+
             # Check for earliest historical snapshot to benchmark against self-play lineage
             snapshot_files = sorted(glob.glob(os.path.join(snapshot_dir, "actor_step_*.pt")))
             if snapshot_files:
@@ -619,8 +625,8 @@ def train(
             actor.train()
 
             # Save best checkpoint
-            if res_greedy["win_rate_a"] > best_win_rate:
-                best_win_rate = res_greedy["win_rate_a"]
+            if res_expert["win_rate_a"] > best_win_rate:
+                best_win_rate = res_expert["win_rate_a"]
                 best_ckpt_path = os.path.join(run_dir, "best.pt")
                 torch.save(
                     {

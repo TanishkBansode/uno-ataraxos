@@ -130,7 +130,7 @@ for (const game of games) {
       if (step.reshuffled) {
         const drawnBefore = Math.min(step.deck_count, step.cards_drawn_count);
         const drawnAfter = step.cards_drawn_count - drawnBefore;
-        tracker.recordReshuffle(step.target, step.reshuffle_pool);
+        tracker.recordReshuffleFromCounts(step.target, step.reshuffle_pool);
         const cardsAfter = step.drawn_card_ids.slice(drawnBefore);
         tracker.recordDraws(currP, cardsAfter, drawnAfter);
       } else {

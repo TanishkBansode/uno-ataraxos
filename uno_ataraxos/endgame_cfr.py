@@ -349,7 +349,8 @@ def solve_endgame_pdcfr(
 
             for m in range(M):
                 w_m = float(weights_np[m])
-                pi_p1 = w_m
+                pi_p1 = 1.0
+                pi_chance = w_m
                 br = branches[m][a_idx]
 
                 if isinstance(br, float):
@@ -362,8 +363,8 @@ def solve_endgame_pdcfr(
 
                     # Player at ply 1
                     p1 = node_1.player
-                    # Reach prob from opponent's view
-                    pi_opp_1 = pi_p1 if p1 == root_player else pi_p0
+                    # Reach prob from opponent's view (including chance weight w_m)
+                    pi_opp_1 = pi_chance * (pi_p1 if p1 == root_player else pi_p0)
 
                     for a1_idx, ch1 in enumerate(node_1.children):
                         # Update reach probabilities after ply 1 action
@@ -386,7 +387,7 @@ def solve_endgame_pdcfr(
 
                             # Regret for Ply 2
                             p2 = node_2.player
-                            pi_opp_2 = pi_p1_next if p2 == root_player else pi_p0_next
+                            pi_opp_2 = pi_chance * (pi_p1_next if p2 == root_player else pi_p0_next)
                             if pi_opp_2 > 1e-9:
                                 diff = v2_children - v2_node
                                 if p2 == root_player:
@@ -425,7 +426,7 @@ def solve_endgame_pdcfr(
         # 5.4 Strategy Accumulation (gamma = 2.0)
         t_gamma = (t / (t + 1.0)) ** gamma
         for i in range(num_infosets):
-            cum_strategy[i] += t_gamma * sigma[i]
+            cum_strategy[i] = cum_strategy[i] * t_gamma + sigma[i]
 
     # 6. Extract Root Strategy & Blend with Blueprint
     root_strat_accum = cum_strategy[root_infoset_id]

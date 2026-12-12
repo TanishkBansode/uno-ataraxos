@@ -13,6 +13,7 @@ The rule set implemented in `Ataraxos-UNO` is **Classic 108-Card UNO (1v1 with S
 - **Competitive Rule Extensions**:
   - **Same-Type Draw Stacking**: Same-type stacking (`+2` on `+2`, `+4` on `+4`) is enabled. Cross-type stacking (`+4` on `+2` or `+2` on `+4`) is prohibited.
   - **Wild Draw 4 is always playable** on a normal turn, regardless of the other cards in hand (standard color-matching restrictions are omitted).
+  - **Always Keep on Draw**: Drawing a card always keeps it in hand and immediately ends the player's turn (no secondary play-drawn-card prompt or auto-play).
 
 ---
 

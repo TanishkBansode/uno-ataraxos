@@ -187,8 +187,10 @@ def run_diagnostics(blueprint_path: str, num_games: int = 500) -> Dict[str, Any]
     logits_sharp = (log_p_floored + 18.0 * eff_sharp) / denom
     p_sharp = F.softmax(logits_sharp, dim=-1)
 
-    print(f"   Case A: Noisy +0.02 Edge (SE=0.045) -> Shrink Weight={w_noisy[1].item():.3f} | BP Action Prob: {p_noisy[0].item()*100:.1f}% (> 90%: PASS)")
-    print(f"   Case B: Sharp +0.26 Edge (SE=0.045) -> Shrink Weight={w_sharp[1].item():.3f} | Search Action Prob: {p_sharp[1].item()*100:.1f}% (> 70%: PASS)")
+    case_a_status = "PASS" if p_noisy[0].item() > 0.90 else "FAIL"
+    case_b_status = "PASS" if p_sharp[1].item() > 0.70 else "FAIL"
+    print(f"   Case A: Noisy +0.02 Edge (SE=0.045) -> Shrink Weight={w_noisy[1].item():.3f} | BP Action Prob: {p_noisy[0].item()*100:.1f}% (> 90%: {case_a_status})")
+    print(f"   Case B: Sharp +0.26 Edge (SE=0.045) -> Shrink Weight={w_sharp[1].item():.3f} | Search Action Prob: {p_sharp[1].item()*100:.1f}% (> 70%: {case_b_status})")
     print("=" * 65 + "\n")
 
     return {

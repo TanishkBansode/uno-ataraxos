@@ -28,7 +28,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from uno_ataraxos import UnoEngine, VecUnoEnv
-from uno_ataraxos.belief import UnoBeliefNet
+from uno_ataraxos.belief import UnoBeliefNet, belief_step_legal_mask, compute_eligible
 from uno_ataraxos.networks import UnoActorNet, UnoQCriticNet
 from uno_ataraxos.rl_math import masked_log_softmax
 
@@ -383,7 +383,7 @@ def run_critic_parity_test(onnx_path: str, critic_net: UnoQCriticNet, num_states
 
 
 def run_actor_parity_test(onnx_path: str, actor_net: UnoActorNet, num_states: int = 100) -> None:
-    """Run mandatory parity test asserting argmax match 100/100 and max diff < 1e-4."""
+    """Run mandatory parity test asserting argmax match 100/100 and max diff < 1e-4 for probs & WDL."""
     print(f"\n[Parity Test] Validating {onnx_path} across {num_states} real VecUnoEnv states...")
     sess = ort.InferenceSession(onnx_path)
 
@@ -393,6 +393,7 @@ def run_actor_parity_test(onnx_path: str, actor_net: UnoActorNet, num_states: in
     states_tested = 0
     argmax_matches = 0
     max_prob_diff = 0.0
+    max_wdl_diff = 0.0
 
     while states_tested < num_states:
         for e in range(20):
@@ -411,6 +412,7 @@ def run_actor_parity_test(onnx_path: str, actor_net: UnoActorNet, num_states: in
                 "legal_mask": mask_np,
             })
             ort_probs = ort_out[0][0]
+            ort_wdl = ort_out[1][0]
 
             # PyTorch Reference Inference
             with torch.no_grad():
@@ -418,18 +420,21 @@ def run_actor_parity_test(onnx_path: str, actor_net: UnoActorNet, num_states: in
                 gf_t = torch.from_numpy(gf)
                 ht_t = torch.from_numpy(ht)
                 m_t = torch.from_numpy(mask_np)
-                raw_logits, _ = actor_net(cf_t, gf_t, ht_t)
+                raw_logits, wdl_logits = actor_net(cf_t, gf_t, ht_t)
                 pt_log_p = masked_log_softmax(raw_logits, m_t > 0.5)
                 pt_probs = torch.where(m_t > 0.5, pt_log_p.exp(), torch.zeros_like(pt_log_p)).numpy()[0]
                 pt_probs = pt_probs / pt_probs.sum().clip(min=1e-9)
+                pt_wdl = F.softmax(wdl_logits, dim=-1).numpy()[0]
 
             ort_arg = int(ort_probs.argmax())
             pt_arg = int(pt_probs.argmax())
             diff = float(np.abs(ort_probs - pt_probs).max())
+            wdl_diff = float(np.abs(ort_wdl - pt_wdl).max())
 
             if ort_arg == pt_arg:
                 argmax_matches += 1
             max_prob_diff = max(max_prob_diff, diff)
+            max_wdl_diff = max(max_wdl_diff, wdl_diff)
             states_tested += 1
 
         # Step environments with random legal actions
@@ -439,10 +444,102 @@ def run_actor_parity_test(onnx_path: str, actor_net: UnoActorNet, num_states: in
             actions[e] = np.random.choice(legal)
         obs, _, _, _ = env.step(actions)
 
-    print(f"[Parity Test Result] States: {states_tested} | Argmax Match: {argmax_matches}/{states_tested} | Max Diff: {max_prob_diff:.8e}")
+    print(
+        f"[Parity Test Result] States: {states_tested} | Argmax Match: {argmax_matches}/{states_tested} | "
+        f"Max Prob Diff: {max_prob_diff:.8e} | Max WDL Diff: {max_wdl_diff:.8e}"
+    )
     assert argmax_matches == num_states, f"Argmax mismatch! {argmax_matches}/{num_states}"
     assert max_prob_diff < 1e-4, f"Probability diff too large! {max_prob_diff} >= 1e-4"
-    print(">>> 100/100 PARITY TEST PASSED! Max prob diff < 1e-4 verified.")
+    assert max_wdl_diff < 1e-4, f"WDL diff too large! {max_wdl_diff} >= 1e-4"
+    print(">>> 100/100 PARITY TEST PASSED! Max prob & WDL diff < 1e-4 verified.")
+
+
+def run_belief_parity_test(
+    enc_onnx_path: str,
+    dec_onnx_path: str,
+    belief_net: UnoBeliefNet,
+    num_states: int = 50,
+) -> None:
+    """Run mandatory parity test asserting belief encoder & decoder max diff < 1e-4."""
+    print(f"\n[Belief Parity Test] Validating {enc_onnx_path} & {dec_onnx_path} across {num_states} states...")
+    enc_sess = ort.InferenceSession(enc_onnx_path)
+    dec_sess = ort.InferenceSession(dec_onnx_path)
+
+    env = VecUnoEnv(num_envs=20, seed=456)
+    obs = env.reset()
+
+    states_tested = 0
+    max_enc_diff = 0.0
+    max_dec_diff = 0.0
+
+    while states_tested < num_states:
+        for e in range(20):
+            if states_tested >= num_states:
+                break
+            cf = obs["card_features_actor"][e : e + 1]
+            gf = obs["global_features"][e : e + 1]
+            ht = obs["history_tokens"][e : e + 1].astype(np.int64)
+
+            ort_enc = enc_sess.run(None, {
+                "card_features": cf,
+                "global_features": gf,
+                "history_tokens": ht,
+            })[0]
+
+            with torch.no_grad():
+                cf_t = torch.from_numpy(cf)
+                gf_t = torch.from_numpy(gf)
+                ht_t = torch.from_numpy(ht)
+                pt_enc = belief_net.encode(cf_t, gf_t, ht_t)
+
+            enc_diff = float(np.abs(ort_enc - pt_enc.numpy()).max())
+            max_enc_diff = max(max_enc_diff, enc_diff)
+
+            # Validate Decoder step parity on the same state
+            elig = compute_eligible(cf_t, gf_t)
+            opp_k = max(1, min(int(elig.sum().item()), int(round(float(gf[0, 1]) * 20.0))))
+            picked = torch.zeros((1, 54), dtype=torch.float32)
+            prev_tok_dec = torch.tensor([54], dtype=torch.int64)
+            prev_tok_mask = torch.tensor([53], dtype=torch.int64)
+            needed = torch.tensor([float(opp_k)], dtype=torch.float32)
+            step_mask = belief_step_legal_mask(elig.long(), prev_tok_mask, needed.long()).float()
+
+            if step_mask.sum().item() > 0:
+                ort_dec = dec_sess.run(None, {
+                    "enc_context": pt_enc.numpy().astype(np.float32),
+                    "picked_so_far": picked.numpy(),
+                    "remaining_eligible": elig.float().numpy(),
+                    "prev_card_token": prev_tok_dec.numpy(),
+                    "cards_still_needed": needed.numpy(),
+                    "step_legal_mask": step_mask.numpy(),
+                })[0]
+
+                with torch.no_grad():
+                    dec_logits = belief_net.decode_step(pt_enc, picked, elig.float(), prev_tok_dec, needed)
+                    is_legal = step_mask > 0.5
+                    neg_large = torch.tensor(-1e9, dtype=dec_logits.dtype)
+                    probs = F.softmax(torch.where(is_legal, dec_logits, neg_large), dim=-1)
+                    pt_dec = torch.where(is_legal, probs, torch.zeros_like(probs))
+                    pt_dec = (pt_dec / pt_dec.sum(dim=-1, keepdim=True).clamp_min(1e-9)).numpy()
+
+                dec_diff = float(np.abs(ort_dec - pt_dec).max())
+                max_dec_diff = max(max_dec_diff, dec_diff)
+
+            states_tested += 1
+
+        actions = np.zeros(20, dtype=np.int32)
+        for e in range(20):
+            legal = np.where(obs["legal_mask"][e] > 0.5)[0]
+            actions[e] = np.random.choice(legal)
+        obs, _, _, _ = env.step(actions)
+
+    print(
+        f"[Belief Parity Result] States: {states_tested} | "
+        f"Max Enc Diff: {max_enc_diff:.8e} | Max Dec Diff: {max_dec_diff:.8e}"
+    )
+    assert max_enc_diff < 1e-4, f"Belief encoder diff too large! {max_enc_diff} >= 1e-4"
+    assert max_dec_diff < 1e-4, f"Belief decoder diff too large! {max_dec_diff} >= 1e-4"
+    print(">>> BELIEF PARITY TEST PASSED! Max enc & dec diff < 1e-4 verified.")
 
 
 def main():
@@ -620,6 +717,9 @@ def main():
             dynamo=False,
         )
         print(f"Exported belief_dec.onnx: {dec_path.stat().st_size / (1024 * 1024):.2f} MB.")
+
+        if not args.skip_parity:
+            run_belief_parity_test(str(enc_path), str(dec_path), belief, num_states=50)
 
     print("\n[Export Complete] All target ONNX models generated successfully!")
 

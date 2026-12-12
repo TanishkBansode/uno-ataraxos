@@ -14,7 +14,7 @@ function reconstructFastEnv(snap) {
   env.hands[rootP] = Array.from(snap.myHandIds || []);
   // Placeholder array of length oppHandSize; overwritten by sampled belief hands in search
   env.hands[oppP] = new Array(snap.oppHandSize || 0).fill(0);
-  env.deck = [];
+  env.deck = new Array(snap.deckCount || 0).fill(0);
   env.discardPile = Array.from(snap.discardPile || []);
   env.target = snap.target;
   env.activeColor = snap.activeColor;

@@ -24,6 +24,7 @@ import mimetypes
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 from typing import Any, Dict, List, Optional
 import urllib.parse
@@ -57,6 +58,7 @@ class AtaraxosUnoServer:
         device: Optional[torch.device] = None,
     ):
         self.device = device or get_device()
+        self._predict_lock = threading.Lock()
         self.blueprint_ckpt = str(blueprint_ckpt)
         self.belief_ckpt = str(belief_ckpt)
         self.search_config_path = search_config_path
@@ -233,225 +235,226 @@ class AtaraxosUnoServer:
                 "To enable server-side Python inference, see docs/TRAINING.md."
             )
         t0 = time.perf_counter()
-        cfg = self.resolve_mode_config(mode)
+        with self._predict_lock:
+            cfg = self.resolve_mode_config(mode)
 
-        # Configure agent parameters cleanly for this request (ZERO mode-bleed)
-        self.agent.mode = cfg["mode"]
-        self.agent.use_portfolio = cfg["use_portfolio"]
-        self.agent.use_adaptive_bayes = cfg["use_adaptive_bayes"]
-        self.agent.portfolio_weights = cfg["portfolio_weights"]
-        self.agent.risk_gamma = cfg["risk_gamma"]
-        self.agent.uniform_mix = cfg["uniform_mix"]
-        self.agent.belief_temp = cfg["belief_temp"]
-        self.agent.rollout_temp = cfg["rollout_temp"]
-        self.agent.depth = cfg["depth"]
-        self.agent.bp_floor = cfg["bp_floor"]
-        self.agent.eb_shrink = cfg["eb_shrink"]
-        self.agent.eta = cfg["eta"]
-        self.agent.tau = cfg["tau"]
-        self.agent.max_total_worlds = cfg["max_total_worlds"]
+            # Configure agent parameters cleanly for this request (ZERO mode-bleed)
+            self.agent.mode = cfg["mode"]
+            self.agent.use_portfolio = cfg["use_portfolio"]
+            self.agent.use_adaptive_bayes = cfg["use_adaptive_bayes"]
+            self.agent.portfolio_weights = cfg["portfolio_weights"]
+            self.agent.risk_gamma = cfg["risk_gamma"]
+            self.agent.uniform_mix = cfg["uniform_mix"]
+            self.agent.belief_temp = cfg["belief_temp"]
+            self.agent.rollout_temp = cfg["rollout_temp"]
+            self.agent.depth = cfg["depth"]
+            self.agent.bp_floor = cfg["bp_floor"]
+            self.agent.eb_shrink = cfg["eb_shrink"]
+            self.agent.eta = cfg["eta"]
+            self.agent.tau = cfg["tau"]
+            self.agent.max_total_worlds = cfg["max_total_worlds"]
 
-        # Restore stateless opponent posterior if provided
-        tracker = self.agent.opp_tracker
-        if cfg["use_adaptive_bayes"] and opp_posterior and isinstance(opp_posterior, dict):
-            if "weights" in opp_posterior and isinstance(opp_posterior["weights"], (list, tuple)):
-                tracker.weights = [float(w) for w in opp_posterior["weights"]]
-            elif "blueprint" in opp_posterior:
-                tracker.weights = [
-                    float(opp_posterior.get("blueprint", 0.5)),
-                    float(opp_posterior.get("aggressive", 0.3)),
-                    float(opp_posterior.get("unpredictable", 0.2)),
-                ]
+            # Restore stateless opponent posterior if provided
+            tracker = self.agent.opp_tracker
+            if cfg["use_adaptive_bayes"] and opp_posterior and isinstance(opp_posterior, dict):
+                if "weights" in opp_posterior and isinstance(opp_posterior["weights"], (list, tuple)):
+                    tracker.weights = [float(w) for w in opp_posterior["weights"]]
+                elif "blueprint" in opp_posterior:
+                    tracker.weights = [
+                        float(opp_posterior.get("blueprint", 0.5)),
+                        float(opp_posterior.get("aggressive", 0.3)),
+                        float(opp_posterior.get("unpredictable", 0.2)),
+                    ]
+                else:
+                    tracker.weights = list(DEFAULT_PRIOR)
+
+                tracker.ema_surprisal = float(opp_posterior.get("ema_surprisal", 0.5))
+                tracker._cached_turn = opp_posterior.get("cached_turn", None)
+                tracker._last_observed_turn = int(opp_posterior.get("last_observed_turn", -1))
+                cached_probs = opp_posterior.get("cached_action_probs", None)
+                if cached_probs is not None:
+                    tracker._cached_action_probs = torch.tensor(cached_probs, dtype=torch.float32)
+                else:
+                    tracker._cached_action_probs = None
             else:
-                tracker.weights = list(DEFAULT_PRIOR)
+                tracker.reset()
+                if not cfg["use_adaptive_bayes"]:
+                    tracker.weights = list(cfg["portfolio_weights"])
 
-            tracker.ema_surprisal = float(opp_posterior.get("ema_surprisal", 0.5))
-            tracker._cached_turn = opp_posterior.get("cached_turn", None)
-            tracker._last_observed_turn = int(opp_posterior.get("last_observed_turn", -1))
-            cached_probs = opp_posterior.get("cached_action_probs", None)
-            if cached_probs is not None:
-                tracker._cached_action_probs = torch.tensor(cached_probs, dtype=torch.float32)
+            # Build UnoEngine from state
+            eng = UnoEngine(42)
+
+            # 1. Extract hands (accepts either private hand list or privacy-preserving opp_hand_count)
+            current_player = int(state_data.get("current_player", 1))
+            h0_raw = state_data.get("hands_0", state_data.get("hand_0", None))
+            h1_raw = state_data.get("hands_1", state_data.get("hand_1", None))
+            opp_hand_count = state_data.get("opp_hand_count", None)
+            if h0_raw is None:
+                h0_raw = [0] * int(opp_hand_count) if (current_player == 1 and opp_hand_count is not None) else []
+            if h1_raw is None:
+                h1_raw = [0] * int(opp_hand_count) if (current_player == 0 and opp_hand_count is not None) else []
+            deck_count = int(state_data.get("deck_count", state_data.get("deck_len", 40)))
+            discard_raw = state_data.get("discard_pile", state_data.get("played_cards", []))
+            target_raw = state_data.get("target", "r-0")
+            active_color = int(state_data.get("active_color", 0))
+            stack = int(state_data.get("stack", 0))
+            turn_count = int(state_data.get("turn_count", 0))
+            consecutive_passes = int(state_data.get("consecutive_passes", 0))
+
+            # Convert card IDs or names
+            def to_card_id(c: Any) -> int:
+                if isinstance(c, int):
+                    return c
+                s = str(c).strip()
+                cid = card_name_to_id(s)
+                return cid if cid >= 0 else 0
+
+            def to_action_id(a: Any) -> int:
+                if isinstance(a, int):
+                    return a
+                s = str(a).strip()
+                aid = action_name_to_id(s)
+                return aid if aid >= 0 else 0
+
+            h0_ids = [to_card_id(c) for c in h0_raw]
+            h1_ids = [to_card_id(c) for c in h1_raw]
+            discard_ids = [to_action_id(a) for a in discard_raw]
+            target_id = to_action_id(target_raw)
+            dummy_deck = [0] * max(0, deck_count)
+
+            eng.load_state_ids(
+                h0_ids,
+                h1_ids,
+                dummy_deck,
+                discard_ids,
+                target_id,
+                active_color,
+                stack,
+                current_player,
+                turn_count,
+                consecutive_passes,
+            )
+
+            # 2. Restore History Events if provided
+            hist_events = state_data.get("history_events", None)
+            if hist_events and isinstance(hist_events, list):
+                cleaned_events = []
+                for ev in hist_events:
+                    if isinstance(ev, (list, tuple)) and len(ev) >= 5:
+                        cleaned_events.append([int(x) for x in ev[:5]])
+                    elif isinstance(ev, dict):
+                        cleaned_events.append([
+                            int(ev.get("actor_id", ev.get("actorId", 0))),
+                            int(ev.get("action_id", ev.get("actionId", 0))),
+                            int(ev.get("active_color_before", ev.get("activeColorBefore", 0))),
+                            int(ev.get("stack_before", ev.get("stackBefore", 0))),
+                            int(ev.get("cards_drawn", ev.get("cardsDrawn", 0))),
+                        ])
+                if cleaned_events:
+                    eng.set_history_events(cleaned_events)
+
+            # 3. Restore Reshuffle Provenance if provided
+            prov = state_data.get("reshuffle_provenance", state_data.get("provenance", None))
+            if prov and isinstance(prov, dict):
+                pool = [int(x) for x in prov.get("last_reshuffle_pool", [0] * 54)]
+                d_since = prov.get("draws_since_reshuffle", [0, 0])
+                d0 = int(d_since[0]) if len(d_since) > 0 else 0
+                d1 = int(d_since[1]) if len(d_since) > 1 else 0
+                k_drawn = prov.get("known_drawn_from_recycled", [[0] * 54, [0] * 54])
+                k0 = [int(x) for x in k_drawn[0]] if len(k_drawn) > 0 else [0] * 54
+                k1 = [int(x) for x in k_drawn[1]] if len(k_drawn) > 1 else [0] * 54
+                eng.set_reshuffle_provenance(pool, d0, d1, k0, k1)
+
+            # 4. Execute Move Selection
+            chosen_act, s_res = self.agent.act_from_engine(eng, deterministic=True)
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+
+            # 5. Extract probabilities & win prob
+            action_probs = [0.0] * 61
+            win_prob = 0.5
+            belief_xray_out = None
+
+            if s_res is not None:
+                # Search mode
+                probs = s_res.search_probs.detach().cpu().numpy()
+                action_probs = [float(p) for p in probs]
+                q_val = float(s_res.q_hat[chosen_act].item())
+                win_prob = float(min(1.0, max(0.0, 0.5 * (q_val + 1.0))))
+                belief_xray_out = dict(s_res.belief_xray) if s_res.belief_xray else {}
             else:
-                tracker._cached_action_probs = None
-        else:
-            tracker.reset()
-            if not cfg["use_adaptive_bayes"]:
-                tracker.weights = list(cfg["portfolio_weights"])
+                # Blueprint mode: compute WDL win prob
+                cf = torch.from_numpy(eng.get_card_features_actor(current_player)).unsqueeze(0).to(self.device)
+                gf = torch.from_numpy(eng.get_global_features(current_player)).unsqueeze(0).to(self.device)
+                ht = torch.from_numpy(eng.get_history_tokens(current_player)).unsqueeze(0).to(self.device)
+                mask_t = torch.from_numpy(eng.get_action_mask(current_player)).to(self.device)
 
-        # Build UnoEngine from state
-        eng = UnoEngine(42)
+                with torch.no_grad():
+                    logits, wdl_logits = self.agent.actor_net(cf, gf, ht)
+                    neg_large = torch.tensor(-1e9, dtype=logits.dtype, device=self.device)
+                    masked_logits = torch.where(mask_t, logits.squeeze(0), neg_large)
+                    probs = F.softmax(masked_logits, dim=-1)
+                    action_probs = [float(p) for p in probs.cpu().numpy()]
 
-        # 1. Extract hands (accepts either private hand list or privacy-preserving opp_hand_count)
-        current_player = int(state_data.get("current_player", 1))
-        h0_raw = state_data.get("hands_0", state_data.get("hand_0", None))
-        h1_raw = state_data.get("hands_1", state_data.get("hand_1", None))
-        opp_hand_count = state_data.get("opp_hand_count", None)
-        if h0_raw is None:
-            h0_raw = [0] * int(opp_hand_count) if (current_player == 1 and opp_hand_count is not None) else []
-        if h1_raw is None:
-            h1_raw = [0] * int(opp_hand_count) if (current_player == 0 and opp_hand_count is not None) else []
-        deck_count = int(state_data.get("deck_count", state_data.get("deck_len", 40)))
-        discard_raw = state_data.get("discard_pile", state_data.get("played_cards", []))
-        target_raw = state_data.get("target", "r-0")
-        active_color = int(state_data.get("active_color", 0))
-        stack = int(state_data.get("stack", 0))
-        turn_count = int(state_data.get("turn_count", 0))
-        consecutive_passes = int(state_data.get("consecutive_passes", 0))
+                    wdl_p = F.softmax(wdl_logits.squeeze(0), dim=-1).cpu().numpy()
+                    win_prob = float(wdl_p[2] + 0.5 * wdl_p[1])
 
-        # Convert card IDs or names
-        def to_card_id(c: Any) -> int:
-            if isinstance(c, int):
-                return c
-            s = str(c).strip()
-            cid = card_name_to_id(s)
-            return cid if cid >= 0 else 0
+            # Style distribution from tracker weights
+            w_list = [float(w) for w in tracker.weights] if tracker and tracker.weights else list(DEFAULT_PRIOR)
+            total_w = sum(w_list) if sum(w_list) > 0 else 1.0
+            style_post = {
+                "blueprint": float(w_list[0] / total_w),
+                "aggressive": float(w_list[1] / total_w),
+                "unpredictable": float(w_list[2] / total_w),
+            }
 
-        def to_action_id(a: Any) -> int:
-            if isinstance(a, int):
-                return a
-            s = str(a).strip()
-            aid = action_name_to_id(s)
-            return aid if aid >= 0 else 0
+            if belief_xray_out is not None:
+                belief_xray_out["weights"] = w_list
+                belief_xray_out["surprisal"] = float(tracker.ema_surprisal) if tracker else 0.5
+                belief_xray_out["posterior"] = style_post
 
-        h0_ids = [to_card_id(c) for c in h0_raw]
-        h1_ids = [to_card_id(c) for c in h1_raw]
-        discard_ids = [to_action_id(a) for a in discard_raw]
-        target_id = to_action_id(target_raw)
-        dummy_deck = [0] * max(0, deck_count)
+            # 6. Serialize updated opp_posterior
+            updated_posterior = {
+                "weights": w_list,
+                "posterior": style_post,
+                "blueprint": style_post["blueprint"],
+                "aggressive": style_post["aggressive"],
+                "unpredictable": style_post["unpredictable"],
+                "ema_surprisal": float(tracker.ema_surprisal) if tracker else 0.5,
+                "cached_turn": tracker._cached_turn if tracker else None,
+                "cached_action_probs": tracker._cached_action_probs.tolist() if tracker and tracker._cached_action_probs is not None else None,
+                "last_observed_turn": tracker._last_observed_turn if tracker else -1,
+            }
 
-        eng.load_state_ids(
-            h0_ids,
-            h1_ids,
-            dummy_deck,
-            discard_ids,
-            target_id,
-            active_color,
-            stack,
-            current_player,
-            turn_count,
-            consecutive_passes,
-        )
+            action_key = self.action_names[chosen_act] if 0 <= chosen_act < len(self.action_names) else "draw"
 
-        # 2. Restore History Events if provided
-        hist_events = state_data.get("history_events", None)
-        if hist_events and isinstance(hist_events, list):
-            cleaned_events = []
-            for ev in hist_events:
-                if isinstance(ev, (list, tuple)) and len(ev) >= 5:
-                    cleaned_events.append([int(x) for x in ev[:5]])
-                elif isinstance(ev, dict):
-                    cleaned_events.append([
-                        int(ev.get("actor_id", ev.get("actorId", 0))),
-                        int(ev.get("action_id", ev.get("actionId", 0))),
-                        int(ev.get("active_color_before", ev.get("activeColorBefore", 0))),
-                        int(ev.get("stack_before", ev.get("stackBefore", 0))),
-                        int(ev.get("cards_drawn", ev.get("cardsDrawn", 0))),
-                    ])
-            if cleaned_events:
-                eng.set_history_events(cleaned_events)
-
-        # 3. Restore Reshuffle Provenance if provided
-        prov = state_data.get("reshuffle_provenance", state_data.get("provenance", None))
-        if prov and isinstance(prov, dict):
-            pool = [int(x) for x in prov.get("last_reshuffle_pool", [0] * 54)]
-            d_since = prov.get("draws_since_reshuffle", [0, 0])
-            d0 = int(d_since[0]) if len(d_since) > 0 else 0
-            d1 = int(d_since[1]) if len(d_since) > 1 else 0
-            k_drawn = prov.get("known_drawn_from_recycled", [[0] * 54, [0] * 54])
-            k0 = [int(x) for x in k_drawn[0]] if len(k_drawn) > 0 else [0] * 54
-            k1 = [int(x) for x in k_drawn[1]] if len(k_drawn) > 1 else [0] * 54
-            eng.set_reshuffle_provenance(pool, d0, d1, k0, k1)
-
-        # 4. Execute Move Selection
-        chosen_act, s_res = self.agent.act_from_engine(eng, deterministic=True)
-        latency_ms = (time.perf_counter() - t0) * 1000.0
-
-        # 5. Extract probabilities & win prob
-        action_probs = [0.0] * 61
-        win_prob = 0.5
-        belief_xray_out = None
-
-        if s_res is not None:
-            # Search mode
-            probs = s_res.search_probs.detach().cpu().numpy()
-            action_probs = [float(p) for p in probs]
-            q_val = float(s_res.q_hat[chosen_act].item())
-            win_prob = float(min(1.0, max(0.0, 0.5 * (q_val + 1.0))))
-            belief_xray_out = dict(s_res.belief_xray) if s_res.belief_xray else {}
-        else:
-            # Blueprint mode: compute WDL win prob
-            cf = torch.from_numpy(eng.get_card_features_actor(current_player)).unsqueeze(0).to(self.device)
-            gf = torch.from_numpy(eng.get_global_features(current_player)).unsqueeze(0).to(self.device)
-            ht = torch.from_numpy(eng.get_history_tokens(current_player)).unsqueeze(0).to(self.device)
-            mask_t = torch.from_numpy(eng.get_action_mask(current_player)).to(self.device)
-
-            with torch.no_grad():
-                logits, wdl_logits = self.agent.actor_net(cf, gf, ht)
-                neg_large = torch.tensor(-1e9, dtype=logits.dtype, device=self.device)
-                masked_logits = torch.where(mask_t, logits.squeeze(0), neg_large)
-                probs = F.softmax(masked_logits, dim=-1)
-                action_probs = [float(p) for p in probs.cpu().numpy()]
-
-                wdl_p = F.softmax(wdl_logits.squeeze(0), dim=-1).cpu().numpy()
-                win_prob = float(wdl_p[2] + 0.5 * wdl_p[1])
-
-        # Style distribution from tracker weights
-        w_list = [float(w) for w in tracker.weights] if tracker and tracker.weights else list(DEFAULT_PRIOR)
-        total_w = sum(w_list) if sum(w_list) > 0 else 1.0
-        style_post = {
-            "blueprint": float(w_list[0] / total_w),
-            "aggressive": float(w_list[1] / total_w),
-            "unpredictable": float(w_list[2] / total_w),
-        }
-
-        if belief_xray_out is not None:
-            belief_xray_out["weights"] = w_list
-            belief_xray_out["surprisal"] = float(tracker.ema_surprisal) if tracker else 0.5
-            belief_xray_out["posterior"] = style_post
-
-        # 6. Serialize updated opp_posterior
-        updated_posterior = {
-            "weights": w_list,
-            "posterior": style_post,
-            "blueprint": style_post["blueprint"],
-            "aggressive": style_post["aggressive"],
-            "unpredictable": style_post["unpredictable"],
-            "ema_surprisal": float(tracker.ema_surprisal) if tracker else 0.5,
-            "cached_turn": tracker._cached_turn if tracker else None,
-            "cached_action_probs": tracker._cached_action_probs.tolist() if tracker and tracker._cached_action_probs is not None else None,
-            "last_observed_turn": tracker._last_observed_turn if tracker else -1,
-        }
-
-        action_key = self.action_names[chosen_act] if 0 <= chosen_act < len(self.action_names) else "draw"
-
-        return {
-            "action_id": int(chosen_act),
-            "action_key": action_key,
-            "action_probs": action_probs,
-            "win_prob": float(win_prob),
-            "mode_used": cfg["mode"],
-            "technique_label": cfg["technique_label"],
-            "engine_backend": "server",
-            "active_config": {
-                "mode": cfg["mode"],
-                "use_portfolio": self.agent.use_portfolio,
-                "use_adaptive_bayes": self.agent.use_adaptive_bayes,
-                "portfolio_weights": list(self.agent.portfolio_weights),
-                "risk_gamma": self.agent.risk_gamma,
-                "uniform_mix": self.agent.uniform_mix,
-                "belief_temp": self.agent.belief_temp,
-                "rollout_temp": self.agent.rollout_temp,
-                "depth": self.agent.depth,
-                "bp_floor": self.agent.bp_floor,
-                "eb_shrink": self.agent.eb_shrink,
-                "eta": self.agent.eta,
-                "tau": self.agent.tau,
-                "max_total_worlds": self.agent.max_total_worlds,
-            },
-            "latency_ms": float(latency_ms),
-            "belief_xray": belief_xray_out,
-            "opp_posterior": updated_posterior,
-        }
+            return {
+                "action_id": int(chosen_act),
+                "action_key": action_key,
+                "action_probs": action_probs,
+                "win_prob": float(win_prob),
+                "mode_used": cfg["mode"],
+                "technique_label": cfg["technique_label"],
+                "engine_backend": "server",
+                "active_config": {
+                    "mode": cfg["mode"],
+                    "use_portfolio": self.agent.use_portfolio,
+                    "use_adaptive_bayes": self.agent.use_adaptive_bayes,
+                    "portfolio_weights": list(self.agent.portfolio_weights),
+                    "risk_gamma": self.agent.risk_gamma,
+                    "uniform_mix": self.agent.uniform_mix,
+                    "belief_temp": self.agent.belief_temp,
+                    "rollout_temp": self.agent.rollout_temp,
+                    "depth": self.agent.depth,
+                    "bp_floor": self.agent.bp_floor,
+                    "eb_shrink": self.agent.eb_shrink,
+                    "eta": self.agent.eta,
+                    "tau": self.agent.tau,
+                    "max_total_worlds": self.agent.max_total_worlds,
+                },
+                "latency_ms": float(latency_ms),
+                "belief_xray": belief_xray_out,
+                "opp_posterior": updated_posterior,
+            }
 
 
 class AtaraxosHttpHandler(SimpleHTTPRequestHandler):

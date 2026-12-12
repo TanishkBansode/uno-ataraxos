@@ -53,7 +53,7 @@ python -m uno_ataraxos.train_belief \
   --batch-size 256 \
   --lr 3e-4 \
   --eval-every-steps 5000 \
-  --eval-positions 50000 \
+  --eval-positions 2048 \
   --blueprint-ckpt runs/blueprint_100m/best.pt \
   --run-dir runs/belief_20m
 ```
@@ -62,7 +62,8 @@ python -m uno_ataraxos.train_belief \
 Measures the empirical Nash exploitability of the frozen Blueprint by training a dedicated adversarial agent (pure PPO + entropy floor) strictly on the frozen target across 500+ vectorized parallel environments:
 ```bash
 python -m uno_ataraxos.train_exploiter \
-  --target-ckpt runs/blueprint_100m/best.pt \
+  --target-ckpt runs/blueprint_100m/latest.pt \
+  --init-from-target \
   --total-steps 15000000 \
   --num-envs 512 \
   --rollout-len 64 \
@@ -79,7 +80,8 @@ python scripts/tune_search.py \
   --blueprint runs/blueprint_100m/best.pt \
   --belief runs/belief_20m/best.pt \
   --exploiter runs/exploiter_20m/best.pt \
-  --num-decks 100 \
+  --stage1-decks 60 \
+  --stage2-decks 150 \
   --out-config runs/search_config.json
 ```
 

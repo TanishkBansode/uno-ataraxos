@@ -31,6 +31,15 @@ const YELLOW_CARD_IDS = [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 49, 50, 51];
 
 const DEFAULT_STYLE_PRIOR = [0.45, 0.35, 0.20];
 
+function disposeTensorMap(map) {
+  if (!map) return;
+  for (const val of Object.values(map)) {
+    if (val && typeof val.dispose === "function") {
+      val.dispose();
+    }
+  }
+}
+
 export class RiskAverseSearchEngine {
   constructor(onnxEngine) {
     this.onnxEngine = onnxEngine;
@@ -244,9 +253,17 @@ export class RiskAverseSearchEngine {
       legal_mask: new ort.Tensor("float32", legalMask, [1, 61]),
     };
 
-    const rootResults = await this.onnxEngine.session.run(rootFeeds);
-    const bpProbsRaw = Array.from(rootResults.action_probs.data);
-    const wdlRoot = Array.from(rootResults.wdl_probs.data);
+    let rootResults = null;
+    let bpProbsRaw;
+    let wdlRoot;
+    try {
+      rootResults = await this.onnxEngine.session.run(rootFeeds);
+      bpProbsRaw = Array.from(rootResults.action_probs.data);
+      wdlRoot = Array.from(rootResults.wdl_probs.data);
+    } finally {
+      disposeTensorMap(rootFeeds);
+      disposeTensorMap(rootResults);
+    }
     const rootWinProb = (wdlRoot[2] || 0) + 0.5 * (wdlRoot[1] || 0);
 
     // Early exit if 0 or 1 legal action (skip rollouts, keep real win_prob & belief_xray)
@@ -356,9 +373,15 @@ export class RiskAverseSearchEngine {
 
     // Portfolio weights from persistent cross-round tracker (starts at [0.45, 0.35, 0.20])
     const pw = this.oppTracker.weights;
-    const k0 = Math.max(2, Math.round(pw[0] * K_eff));
-    const k1 = Math.max(2, Math.round(pw[1] * K_eff));
-    const k2 = Math.max(2, K_eff - k0 - k1);
+    const pwSum = Math.max(1e-6, pw[0] + pw[1] + pw[2]);
+    const p0 = pw[0] / pwSum, p1 = pw[1] / pwSum;
+    let k0 = Math.max(1, Math.round(p0 * K_eff));
+    let k1 = Math.max(1, Math.round(p1 * K_eff));
+    if (k0 + k1 >= K_eff) {
+      k0 = Math.max(1, Math.min(k0, K_eff - 2));
+      k1 = Math.max(1, K_eff - 1 - k0);
+    }
+    const k2 = K_eff - k0 - k1;
 
     const worldStyles = new Int32Array(K_eff);
     for (let k = 0; k < K_eff; k++) {
@@ -415,8 +438,15 @@ export class RiskAverseSearchEngine {
         legal_mask: new ort.Tensor("float32", mask, [B, 61]),
       };
 
-      const stepResults = await this.onnxEngine.session.run(stepFeeds);
-      const stepActionProbs = stepResults.action_probs.data;
+      let stepResults = null;
+      let stepActionProbs;
+      try {
+        stepResults = await this.onnxEngine.session.run(stepFeeds);
+        stepActionProbs = new Float32Array(stepResults.action_probs.data);
+      } finally {
+        disposeTensorMap(stepFeeds);
+        disposeTensorMap(stepResults);
+      }
 
       // Cache marginalized Ply-1 opponent style predictions for persistent tracker
       if (ply === 1) {
@@ -576,8 +606,15 @@ export class RiskAverseSearchEngine {
         legal_mask: new ort.Tensor("float32", mask, [B, 61]),
       };
 
-      const leafResults = await this.onnxEngine.session.run(leafFeeds);
-      const leafWdl = leafResults.wdl_probs.data; // [B, 3]
+      let leafResults = null;
+      let leafWdl;
+      try {
+        leafResults = await this.onnxEngine.session.run(leafFeeds);
+        leafWdl = new Float32Array(leafResults.wdl_probs.data); // [B, 3]
+      } finally {
+        disposeTensorMap(leafFeeds);
+        disposeTensorMap(leafResults);
+      }
 
       for (let b = 0; b < B; b++) {
         const slot = leafIndices[b];
@@ -617,13 +654,17 @@ export class RiskAverseSearchEngine {
     for (let aIdx = 0; aIdx < numA; aIdx++) {
       const qStyle = [0, 0, 0];
       const counts = [0, 0, 0];
+      let pooledSum = 0;
       for (let k = 0; k < K_eff; k++) {
         const s = worldStyles[k];
-        qStyle[s] += rootValues2D[aIdx][k];
+        const v = rootValues2D[aIdx][k];
+        qStyle[s] += v;
         counts[s]++;
+        pooledSum += v;
       }
+      const pooledMean = K_eff > 0 ? pooledSum / K_eff : 0;
       for (let s = 0; s < 3; s++) {
-        qStyle[s] = counts[s] > 0 ? qStyle[s] / counts[s] : 0;
+        qStyle[s] = counts[s] > 0 ? qStyle[s] / counts[s] : pooledMean;
       }
 
       if (riskGamma > 0.0) {
@@ -760,12 +801,14 @@ export class RiskAverseSearchEngine {
       this.adaptationState.consecutiveSlowTurns = 0;
     }
 
+    const searchWinProb = Math.max(0.0, Math.min(1.0, 0.5 * (qRob[chosenIdx] + 1.0)));
+
     return {
       action_id: chosenAct,
       action: ACTION_NAMES[chosenAct] || "draw",
       action_key: ACTION_NAMES[chosenAct] || "draw",
       action_probs: Array.from(searchProbs),
-      win_prob: rootWinProb,
+      win_prob: searchWinProb,
       latency_ms: elapsedMs,
       mode_used: "risk_averse_search",
       technique_label: "Risk-Averse Portfolio Search",

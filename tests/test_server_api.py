@@ -16,12 +16,14 @@ Verifies:
 """
 
 import json
+from pathlib import Path
 import socket
 import subprocess
 import sys
 import time
 import urllib.request
 import urllib.error
+import pytest
 
 
 def find_free_port():
@@ -347,6 +349,8 @@ def main():
 
 def test_server_api():
     """Pytest entrypoint."""
+    if not Path("runs/blueprint_100m/latest.pt").is_file() or not Path("runs/belief_20m/best.pt").is_file():
+        pytest.skip("Pretrained checkpoints not downloaded (run scripts/download_checkpoints.py)")
     main()
 
 

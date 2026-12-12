@@ -662,6 +662,11 @@ public:
             }
         }
         played_cards = discard_pile;
+        std::memset(last_reshuffle_pool, 0, sizeof(last_reshuffle_pool));
+        draws_since_reshuffle[0] = 0;
+        draws_since_reshuffle[1] = 0;
+        std::memset(known_drawn_from_recycled, 0, sizeof(known_drawn_from_recycled));
+        history_events.clear();
 
         // Check if loaded state is already terminal
         is_over = (hands[0].empty() || hands[1].empty() || turn_count >= MAX_TURNS || consecutive_passes >= 2);

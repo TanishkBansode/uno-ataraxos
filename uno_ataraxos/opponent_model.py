@@ -58,6 +58,10 @@ class OnlineOpponentTracker:
             turn_after_my_move: Expected turn_count when opponent acts next.
             probs_3x61: Tensor of shape [3, 61] containing predicted probabilities.
         """
+        if probs_3x61 is None or probs_3x61.sum().item() <= 1e-6:
+            self._cached_turn = None
+            self._cached_action_probs = None
+            return
         self._cached_turn = turn_after_my_move
         self._cached_action_probs = probs_3x61.detach().cpu().float()
 
@@ -103,6 +107,14 @@ class OnlineOpponentTracker:
         # If the last recorded action was our own move (last_actor == 0), the opponent
         # did NOT act (we got an extra turn from Skip or Reverse). Do NOT consume cache yet!
         if last_actor != 1:
+            return
+
+        # If opponent chained 2+ moves (Skip/Reverse) or turn jumped past our cached ply-1 prediction,
+        # the cached distribution no longer matches the board state of last_action -> flush cache.
+        opp_chained = len(valid_indices) >= 2 and int(actor_rel[valid_indices[-2]]) == 1
+        if opp_chained or current_turn > self._cached_turn + 1:
+            self._cached_turn = None
+            self._cached_action_probs = None
             return
 
         # Opponent acted: verify action is in valid range 0..60

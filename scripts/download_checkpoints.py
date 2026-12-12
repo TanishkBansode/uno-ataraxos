@@ -74,7 +74,10 @@ def main() -> None:
         urllib.request.urlretrieve(DOWNLOAD_URL, tar_path, reporthook=progress_hook)
         print("\n\n✓ Download complete. Extracting archive...")
         with tarfile.open(tar_path, "r:gz") as tar:
-            tar.extractall(path=root_dir)
+            if sys.version_info >= (3, 12):
+                tar.extractall(path=root_dir, filter="data")
+            else:
+                tar.extractall(path=root_dir)
         print(f"✓ Checkpoints successfully extracted into {os.path.join(root_dir, 'runs')}/")
     except Exception as e:
         print(f"\n❌ Error during download/extraction: {e}", file=sys.stderr)

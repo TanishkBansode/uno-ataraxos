@@ -261,6 +261,7 @@ def train_belief(
     lr: float = 4e-4,
     log_every_steps: int = 50,
     eval_every_steps: int = 250,
+    eval_positions: int = 512,
     run_dir: str = "runs/belief_20m",
     compile_model: bool = False,
     seed: int = 42,
@@ -347,12 +348,12 @@ def train_belief(
     optimizer = torch.optim.AdamW(belief_net.parameters(), lr=lr, weight_decay=1e-4)
 
     # 3. Collect Fixed Validation Sets
-    print("Collecting fixed evaluation sets (128 self-play & 128 expert positions)...")
+    print(f"Collecting fixed evaluation sets ({eval_positions} self-play & {eval_positions} expert positions)...")
     val_sp_cf, val_sp_gf, val_sp_ht, val_sp_oh = collect_validation_positions(
-        blueprint_actor, "selfplay", num_positions=128, device=device, seed=1001
+        blueprint_actor, "selfplay", num_positions=eval_positions, device=device, seed=1001
     )
     val_ex_cf, val_ex_gf, val_ex_ht, val_ex_oh = collect_validation_positions(
-        blueprint_actor, "expert", num_positions=128, device=device, seed=1002
+        blueprint_actor, "expert", num_positions=eval_positions, device=device, seed=1002
     )
     print("✓ Validation sets ready!")
 
@@ -437,8 +438,15 @@ def train_belief(
 
         actions = np.empty(num_envs, dtype=np.int32)
 
-        # Batch Blueprint / High-Temp neural evaluations
-        all_nn_indices = bp_norm_indices + bp_high_indices
+        # Batch Blueprint / High-Temp / Snapshot neural evaluations
+        snap_indices: List[int] = []
+        bp_high_eval_indices = bp_high_indices
+        if snapshot_actor is not None and bp_high_indices:
+            half_h = len(bp_high_indices) // 2
+            snap_indices = bp_high_indices[:half_h]
+            bp_high_eval_indices = bp_high_indices[half_h:]
+
+        all_nn_indices = bp_norm_indices + bp_high_eval_indices
         if all_nn_indices:
             nn_cf = torch.from_numpy(obs["card_features_actor"][all_nn_indices]).to(device)
             nn_gf = torch.from_numpy(obs["global_features"][all_nn_indices]).to(device)
@@ -450,7 +458,7 @@ def train_belief(
 
             # Assign normal temp (1.0) and high temp (1.5)
             N_norm = len(bp_norm_indices)
-            N_high = len(bp_high_indices)
+            N_high = len(bp_high_eval_indices)
 
             if N_norm > 0:
                 log_p_norm = masked_log_softmax(logits[:N_norm].float(), nn_mask[:N_norm])
@@ -465,8 +473,24 @@ def train_belief(
                 p_high = torch.where(nn_mask[N_norm:], (log_p_high / 1.5).exp(), torch.zeros_like(log_p_high))
                 p_high = p_high / p_high.sum(dim=-1, keepdim=True).clamp_min(1e-9)
                 acts_high = torch.multinomial(p_high, 1).squeeze(-1).cpu().numpy().astype(np.int32)
-                for idx, a in zip(bp_high_indices, acts_high):
+                for idx, a in zip(bp_high_eval_indices, acts_high):
                     actions[idx] = a
+
+        if snap_indices:
+            sn_cf = torch.from_numpy(obs["card_features_actor"][snap_indices]).to(device)
+            sn_gf = torch.from_numpy(obs["global_features"][snap_indices]).to(device)
+            sn_ht = torch.from_numpy(obs["history_tokens"][snap_indices]).to(device)
+            sn_mask = torch.from_numpy(obs["legal_mask"][snap_indices]).to(device)
+
+            with torch.no_grad():
+                sn_logits, _ = snapshot_actor(sn_cf, sn_gf, sn_ht)
+
+            log_p_sn = masked_log_softmax(sn_logits.float(), sn_mask)
+            p_sn = torch.where(sn_mask, log_p_sn.exp(), torch.zeros_like(log_p_sn))
+            p_sn = p_sn / p_sn.sum(dim=-1, keepdim=True).clamp_min(1e-9)
+            acts_sn = torch.multinomial(p_sn, 1).squeeze(-1).cpu().numpy().astype(np.int32)
+            for idx, a in zip(snap_indices, acts_sn):
+                actions[idx] = a
 
         # Heuristic Bots
         if expert_indices:
@@ -624,6 +648,7 @@ def main():
     parser.add_argument("--lr", type=float, default=4e-4, help="Learning rate")
     parser.add_argument("--log-every-steps", type=int, default=50, help="Steps between training logs")
     parser.add_argument("--eval-every-steps", type=int, default=250, help="Steps between validation evaluations")
+    parser.add_argument("--eval-positions", type=int, default=512, help="Number of validation positions per eval split")
     parser.add_argument("--run-dir", type=str, default="runs/belief_20m", help="Directory to save checkpoints & metrics")
     parser.add_argument("--compile", action="store_true", help="Compile belief model with torch.compile on CUDA")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
@@ -637,6 +662,7 @@ def main():
         lr=args.lr,
         log_every_steps=args.log_every_steps,
         eval_every_steps=args.eval_every_steps,
+        eval_positions=args.eval_positions,
         run_dir=args.run_dir,
         compile_model=args.compile,
         seed=args.seed,

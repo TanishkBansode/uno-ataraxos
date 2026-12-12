@@ -2,6 +2,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { getFull108DeckCounts } from "../web/js/ataraxos-features.js";
 import { FastUnoEnv } from "../web/js/fast-rollout.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -49,6 +50,18 @@ for (const game of games) {
       throw new Error(`Game ${game.game_idx} Step ${step.step_num}: turnCount ${env.turnCount} != ${step.turn_count}`);
     }
 
+    // Assert sorted hands match C++ ground truth
+    const jsH0 = env.hands[0].slice().sort((a, b) => a - b);
+    const cppH0 = step.hand_0.slice().sort((a, b) => a - b);
+    if (jsH0.length !== cppH0.length || jsH0.some((v, idx) => v !== cppH0[idx])) {
+      throw new Error(`Game ${game.game_idx} Step ${step.step_num}: hand_0 mismatch! JS=${jsH0} vs CPP=${cppH0}`);
+    }
+    const jsH1 = env.hands[1].slice().sort((a, b) => a - b);
+    const cppH1 = step.hand_1.slice().sort((a, b) => a - b);
+    if (jsH1.length !== cppH1.length || jsH1.some((v, idx) => v !== cppH1[idx])) {
+      throw new Error(`Game ${game.game_idx} Step ${step.step_num}: hand_1 mismatch! JS=${jsH1} vs CPP=${cppH1}`);
+    }
+
     // Assert legal mask matches
     const mask = env.getLegalMask(step.current_player);
     for (let a = 0; a < 61; a++) {
@@ -77,3 +90,43 @@ for (const game of games) {
 }
 
 console.log(`>>> SUCCESS: Verified ${totalSteps} steps across ${games.length} games with 100% parity against C++!`);
+
+// Genuine deck-exhaustion reshuffle & 108-card conservation test (without overwriting env.deck)
+{
+  const fullCounts = getFull108DeckCounts();
+  const allCards = [];
+  for (let c = 0; c < 54; c++) {
+    for (let i = 0; i < fullCounts[c]; i++) {
+      allCards.push(c);
+    }
+  }
+  if (allCards.length !== 108) {
+    throw new Error(`Expected 108 cards, got ${allCards.length}`);
+  }
+
+  const resEnv = new FastUnoEnv(1234);
+  resEnv.hands = [allCards.slice(0, 7), allCards.slice(7, 14)];
+  resEnv.deck = allCards.slice(14, 16); // Only 2 cards left in draw pile
+  resEnv.discardPile = allCards.slice(16); // 92 cards in discard pile
+  resEnv.target = resEnv.discardPile[resEnv.discardPile.length - 1];
+  resEnv.activeColor = 0;
+  resEnv.stack = 0;
+  resEnv.currentPlayer = 0;
+  resEnv.tracker.reset(resEnv.target);
+
+  for (let i = 0; i < 6; i++) {
+    resEnv.step(60); // Draw 1 repeatedly without touching resEnv.deck -> triggers genuine reshuffle at i=2
+    const totalCards =
+      resEnv.hands[0].length +
+      resEnv.hands[1].length +
+      resEnv.deck.length +
+      resEnv.discardPile.length;
+    if (totalCards !== 108) {
+      throw new Error(`108-card conservation violated at draw step ${i}: got ${totalCards}`);
+    }
+  }
+  if (resEnv.discardPile.length !== 1) {
+    throw new Error(`Expected discardPile length 1 after reshuffle + draws, got ${resEnv.discardPile.length}`);
+  }
+  console.log(">>> SUCCESS: Genuine FastUnoEnv reshuffle conserved all 108 cards!");
+}

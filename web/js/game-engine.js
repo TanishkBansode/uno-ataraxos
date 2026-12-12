@@ -179,6 +179,7 @@ export class UnoGameEngine {
       "EIGHT",
       "NINE",
     ];
+    const nonNumbers = [];
     while (this.deck.length > 0) {
       const candidate = this.deck.pop();
       if (numberTypes.includes(candidate.type)) {
@@ -186,7 +187,11 @@ export class UnoGameEngine {
         this.discardPile = [candidate];
         break;
       }
-      this.deck.unshift(candidate);
+      nonNumbers.push(candidate);
+    }
+    if (nonNumbers.length > 0) {
+      this.deck.push(...nonNumbers);
+      this.deck = UnoGameEngine.shuffle(this.deck);
     }
 
     if (!this.currentCard) {
@@ -239,8 +244,8 @@ export class UnoGameEngine {
     this.playedCards = [this.cardToRl(activeTop)];
 
     const activeTopActionId = this.actionToId(activeTop);
-    const recycledCards = recyclable.map((c) => this.actionToId(c));
-    this.tracker.recordReshuffle(activeTopActionId, recycledCards);
+    const recycledCards = recyclable.map((c) => this.cardToId(c));
+    this.tracker.recordReshuffleFromCards(activeTopActionId, recycledCards);
 
     this.emit("deck_reshuffled", {
       deckCount: this.deck.length,
@@ -460,6 +465,10 @@ export class UnoGameEngine {
     this.isChoosingColor = false;
     this.pendingColorPicker = null;
     this.applyChosenColor(color);
+    if (this.tracker.historyEvents.length > 0) {
+      this.tracker.historyEvents[this.tracker.historyEvents.length - 1].actionId =
+        this.actionToId(this.currentCard, color);
+    }
     this.emit("color_changed", { color, currentCard: this.currentCard });
     this.advanceTurnAfterPlay(playerId, this.currentCard.type);
   }
@@ -517,16 +526,15 @@ export class UnoGameEngine {
       const cid = UnoGameEngine.generateId();
       this.hands[playerId][cid] = card;
       cardsDrawn[cid] = card;
+      this.tracker.recordDraws(actingPlayerIdx, [this.cardToId(card)], 1);
     }
 
     const actualDrawnCount = Object.keys(cardsDrawn).length;
-    const drawnCardIds = Object.values(cardsDrawn).map((c) => this.cardToId(c));
 
     this.stack = 0;
     this.turnCount++;
 
     // Track provenance in Ataraxos feature tracker
-    this.tracker.recordDraws(actingPlayerIdx, drawnCardIds, actualDrawnCount);
     this.tracker.pushHistoryEvent({
       actorId: actingPlayerIdx,
       actionId: 60,
@@ -728,6 +736,7 @@ export class UnoGameEngine {
     return {
       myHandIds,
       oppHandSize,
+      deckCount: this.deck.length,
       discardPile: this.discardPile.map((c) => this.actionToId(c)),
       target: this.actionToId(this.currentCard),
       activeColor: activeColor >= 0 ? activeColor : 0,

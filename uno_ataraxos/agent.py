@@ -295,7 +295,7 @@ class AtaraxosUnoAgent:
             )
         else:
             # Reusable rollout pool with adaptive world budget (up to 256 paired worlds on low-branching turns)
-            K_eff = min(256, max(32, self.max_total_worlds // max(1, num_legal)))
+            K_eff = min(self.K, 256, max(32, self.max_total_worlds // max(1, num_legal)))
             needed_slots = num_legal * K_eff
             if self.rollout_pool is None:
                 self.rollout_pool = VecUnoEnv(num_envs=needed_slots, seed=42, auto_reset=False)

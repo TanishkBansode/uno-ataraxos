@@ -55,7 +55,7 @@ $$\Gamma = \langle \mathcal{N}, \mathcal{S}, (\mathcal{A}_i)_{i \in \mathcal{N}}
 
 ### 3.1 Actor Policy & WDL Value Network (`UnoActorNet` — 2.24M Parameters)
 Replaces quadratic self-attention over fixed card tokens with a specialized hybrid backbone:
-1. **Dense Card-Table GEMM Encoder:** Projects the $(54 \times 7)$ card feature table (my hand, discard counts, known played, recycled pool) and 10 global state features into a 256-dimensional state embedding.
+1. **Dense Card-Table GEMM Encoder:** Projects the $(54 \times 7)$ card feature table (`my_hand`, `public_discard`, `unseen_total`, `recycled_remaining_for_me`, `is_active_color`, `is_top_card`, `is_matching_rank`) and 10 global state features into a 256-dimensional state embedding.
 2. **Parallel Masked Dilated-Conv History Encoder:** Processes the last 48 moves across dilation rates $d \in \{1, 2, 4\}$ to capture multi-turn action chains and tempo shifts into 128 dimensions.
 3. **State-Conditioned 4-Query Cross-Attention:** Uses 4 learned queries conditioned on the state to attend over the 49 history tokens (1 explicit null token + 48 history events). The null token guarantees zero NaNs on turn 0 when history is empty.
 4. **Pre-Norm SwiGLU ResMLP Trunk:** 4 deep residual blocks (512 dimensions, Swish-gated linear units) with RMSNorm.
@@ -86,9 +86,15 @@ $$p(\mathcal{H}_{-i} \mid s_i)$$
 Self-play training is driven by **Variance-Reduced Policy Optimization (VRPO)** combined with **Dynamically Damped Exponential Moving Average Regularization (EMAgnet)** across 100M environment steps (~2.45M complete games):
 
 ### 4.1 Expected SARSA($\lambda$) for Non-Alternating Turns
-Standard TD-learning assumes alternating turns ($s \to s'$ is controlled by the opponent). Because UNO allows `Skip` and `Reverse` chains, the target computation tracks player continuity:
+Standard TD-learning assumes alternating turns ($s \to s'$ is controlled by the opponent). Because UNO allows `Skip` and `Reverse` chains, the backward Expected SARSA($\lambda$) trace recursion in `uno_ataraxos/rl_math.py` tracks player continuity via $\sigma_t = 2 \cdot \mathbb{I}(p_{t+1} = p_t) - 1 \in \{+1, -1\}$:
 
-$$Q^{\text{target}}(s_t, a_t) = r_t + \gamma \cdot \left[ \mathbb{I}(p_{t+1} = p_t) V(s_{t+1}) - \mathbb{I}(p_{t+1} \neq p_t) V(s_{t+1}) \right]$$
+$$\delta_t = r_t + (1 - d_t)\,\sigma_t\,V_{\text{exp}}(s_{t+1}) - Q(s_t, a_t)$$
+
+$$e_t = \delta_t + (1 - d_t)\,\lambda\,\sigma_t\,e_{t+1}, \qquad Q^{\text{target}}(s_t, a_t) = \operatorname{clip}\!\big(Q(s_t, a_t) + e_t,\,-1,\,1\big)$$
+
+$$A_t = Q^{\text{target}}(s_t, a_t) - V_{\text{exp}}(s_t)$$
+
+where $d_t \in \{0, 1\}$ is the episode termination flag, $\lambda = 0.95$, and $V_{\text{exp}}(s_t) = \sum_a \pi(a \mid o_t)\,Q(s_t, a)$. The actor uses PPO clipped surrogate updates driven by these advantages $A_t$ from the centralized Expected SARSA($\lambda$) Q-critic.
 
 ### 4.2 Two-Stage Magnet Regularization
 To prevent policy collapse and ensure convergence to an approximate Nash equilibrium:

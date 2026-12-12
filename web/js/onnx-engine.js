@@ -21,6 +21,15 @@ const ORT_ESM_CANDIDATES = [
   "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.mjs",
 ];
 
+function disposeTensorMap(map) {
+  if (!map) return;
+  for (const val of Object.values(map)) {
+    if (val && typeof val.dispose === "function") {
+      val.dispose();
+    }
+  }
+}
+
 export async function ensureOrt() {
   if (typeof globalThis !== "undefined" && globalThis.ort) {
     return globalThis.ort;
@@ -264,7 +273,13 @@ export class InBrowserAtaraxosEngine {
       history_tokens: new ort.Tensor("int64", dummyHt, [1, 48, 5]),
       legal_mask: new ort.Tensor("float32", dummyMask, [1, 61]),
     };
-    await this.session.run(feeds);
+    let results = null;
+    try {
+      results = await this.session.run(feeds);
+    } finally {
+      disposeTensorMap(feeds);
+      disposeTensorMap(results);
+    }
   }
 
   async initBeliefModels(progressCallback = null) {
@@ -333,9 +348,17 @@ export class InBrowserAtaraxosEngine {
       legal_mask: new ort.Tensor("float32", legalMask, [1, 61]),
     };
 
-    const results = await this.session.run(feeds);
-    const actionProbs = Array.from(results.action_probs.data);
-    const wdlProbs = Array.from(results.wdl_probs.data); // [P(Loss), P(Draw), P(Win)]
+    let results = null;
+    let actionProbs;
+    let wdlProbs;
+    try {
+      results = await this.session.run(feeds);
+      actionProbs = Array.from(results.action_probs.data);
+      wdlProbs = Array.from(results.wdl_probs.data); // [P(Loss), P(Draw), P(Win)]
+    } finally {
+      disposeTensorMap(feeds);
+      disposeTensorMap(results);
+    }
     const latencyMs = performance.now() - t0;
 
     // Argmax over legal actions
@@ -409,8 +432,15 @@ export class InBrowserAtaraxosEngine {
       global_features: new ort.Tensor("float32", globalFeatures, [1, 10]),
       history_tokens: new ort.Tensor("int64", htTensorData, [1, 48, 5]),
     };
-    const encOut = await this.beliefEncSession.run(encFeeds);
-    const encContext = encOut.enc_context.data; // Float32Array [256]
+    let encOut = null;
+    let encContext;
+    try {
+      encOut = await this.beliefEncSession.run(encFeeds);
+      encContext = new Float32Array(encOut.enc_context.data); // Float32Array [256]
+    } finally {
+      disposeTensorMap(encFeeds);
+      disposeTensorMap(encOut);
+    }
 
     // Batched autoregressive sampling of K belief hands
     const encContextBatch = new Float32Array(K * 256);
@@ -466,8 +496,15 @@ export class InBrowserAtaraxosEngine {
         step_legal_mask: new ort.Tensor("float32", stepMask, [K, 54]),
       };
 
-      const decOut = await this.beliefDecSession.run(decFeeds);
-      const probs = decOut.step_probs.data;
+      let decOut = null;
+      let probs;
+      try {
+        decOut = await this.beliefDecSession.run(decFeeds);
+        probs = new Float32Array(decOut.step_probs.data);
+      } finally {
+        disposeTensorMap(decFeeds);
+        disposeTensorMap(decOut);
+      }
 
       for (let k = 0; k < K; k++) {
         const base = k * 54;
@@ -571,6 +608,3 @@ export class InBrowserAtaraxosEngine {
     return res ? res.xray : null;
   }
 }
-
-// Backward-compatible alias
-export { InBrowserAtaraxosEngine as InBrowserLayaEngine };

@@ -222,7 +222,10 @@ class TestBelief:
 
         latency_ms = (t1 - t0) / N * 1000.0
         print(f"\n[Sampling Latency] sample_opp_hands (K=128, k=7) on {device}: {latency_ms:.2f} ms")
-        assert latency_ms < 50.0, f"Latency too slow: {latency_ms:.2f} ms"
+        if device.type != "cpu":
+            assert latency_ms < 50.0, f"Latency too slow: {latency_ms:.2f} ms"
+        else:
+            assert latency_ms < 500.0, f"CPU latency too slow: {latency_ms:.2f} ms"
 
     def test_06_train_step_loss_and_gradient(self):
         """Verify teacher-forcing compute_nll_loss computes valid gradients with zero NaNs."""
