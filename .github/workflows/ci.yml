@@ -36,3 +36,31 @@ jobs:
           node tests/test_fast_rollout_parity.mjs
           node tests/test_game_engine_simulation.mjs
           node tests/test_bugfixes_js.mjs
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Deploy web/ to gh-pages
+        run: |
+          git fetch origin gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git worktree add --detach /tmp/gh-pages origin/gh-pages
+          git -C /tmp/gh-pages rm -rf --quiet .
+          git archive HEAD:web | tar -x -C /tmp/gh-pages
+          git -C /tmp/gh-pages add -A
+          if git -C /tmp/gh-pages diff --cached --quiet; then
+            echo "No changes to deploy to gh-pages."
+          else
+            git -C /tmp/gh-pages commit -m "Deploy web/ from main (${GITHUB_SHA::7})"
+            git -C /tmp/gh-pages push origin HEAD:gh-pages
+          fi
