@@ -212,38 +212,53 @@ export class AtaraxosFeatureTracker {
     }
   }
 
-  recordReshuffle(activeTopActionId, recycledCardsOrCounts = null) {
+  recordReshuffleFromCounts(activeTopActionId, counts54) {
     this.lastReshufflePool.fill(0);
-    if (recycledCardsOrCounts && Array.isArray(recycledCardsOrCounts)) {
-      if (recycledCardsOrCounts.length === 54) {
-        for (let i = 0; i < 54; i++) {
-          this.lastReshufflePool[i] = recycledCardsOrCounts[i];
+    for (let i = 0; i < 54 && i < counts54.length; i++) {
+      this.lastReshufflePool[i] = counts54[i];
+    }
+    this._finalizeReshuffle(activeTopActionId);
+  }
+
+  recordReshuffleFromCards(activeTopActionId, cardIds) {
+    this.lastReshufflePool.fill(0);
+    for (const c of cardIds) {
+      if (typeof c !== "number") continue;
+      if (c >= 0 && c < 54) {
+        this.lastReshufflePool[c]++;
+      } else if (c >= 54 && c < 60) {
+        const norm = actionRequiredCard(c);
+        if (norm >= 0 && norm < 54) {
+          this.lastReshufflePool[norm]++;
         }
-      } else {
-        for (const c of recycledCardsOrCounts) {
-          const norm = typeof c === "number" ? actionRequiredCard(c) : c;
-          if (norm >= 0 && norm < 54) {
-            this.lastReshufflePool[norm]++;
-          }
-        }
-      }
-    } else {
-      // If recycled cards/counts not directly passed, recycled pool equals all public discards except active top
-      for (let i = 0; i < 54; i++) {
-        this.lastReshufflePool[i] = this.publicDiscard[i];
-      }
-      const topNorm = normalizeTargetToCard(activeTopActionId);
-      if (this.lastReshufflePool[topNorm] > 0) {
-        this.lastReshufflePool[topNorm]--;
       }
     }
+    this._finalizeReshuffle(activeTopActionId);
+  }
 
+  recordReshuffle(activeTopActionId, recycledCardsOrCounts = null, isCounts = false) {
+    if (recycledCardsOrCounts && Array.isArray(recycledCardsOrCounts)) {
+      if (isCounts) {
+        return this.recordReshuffleFromCounts(activeTopActionId, recycledCardsOrCounts);
+      }
+      return this.recordReshuffleFromCards(activeTopActionId, recycledCardsOrCounts);
+    }
+    this.lastReshufflePool.fill(0);
+    for (let i = 0; i < 54; i++) {
+      this.lastReshufflePool[i] = this.publicDiscard[i];
+    }
+    const topNorm = normalizeTargetToCard(activeTopActionId);
+    if (this.lastReshufflePool[topNorm] > 0) {
+      this.lastReshufflePool[topNorm]--;
+    }
+    this._finalizeReshuffle(activeTopActionId);
+  }
+
+  _finalizeReshuffle(activeTopActionId) {
     this.drawsSinceReshuffle[0] = 0;
     this.drawsSinceReshuffle[1] = 0;
     this.knownDrawnFromRecycled[0].fill(0);
     this.knownDrawnFromRecycled[1].fill(0);
-
-    // Discard pile now contains ONLY top card
     this.publicDiscard.fill(0);
     const topCardNorm = normalizeTargetToCard(activeTopActionId);
     this.publicDiscard[topCardNorm] = 1;

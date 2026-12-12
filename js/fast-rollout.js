@@ -92,7 +92,7 @@ export class FastUnoEnv {
     for (let i = 0; i < this.discardPile.length - 1; i++) {
       recycled.push(actionRequiredCard(this.discardPile[i]));
     }
-    this.tracker.recordReshuffle(top, recycled);
+    this.tracker.recordReshuffleFromCards(top, recycled);
     shuffleArray(recycled, this.rng);
     this.deck = recycled;
     this.discardPile = [top];
@@ -108,8 +108,8 @@ export class FastUnoEnv {
       const c = this.deck.pop();
       this.hands[player].push(c);
       drawn.push(c);
+      this.tracker.recordDraws(player, [c], 1);
     }
-    this.tracker.recordDraws(player, drawn);
     return drawn;
   }
 
@@ -330,7 +330,7 @@ export class FastVecUnoEnv {
       for (let k = 0; k < K; k++) {
         const slot = aIdx * K + k;
         const env = this.envs[slot];
-        env.rng = mulberry32(seed + slot * 10007 + 1);
+        env.rng = mulberry32((seed + k * 100003 + 7) >>> 0);
         env.hands[rootP] = rootEnv.hands[rootP].slice();
         env.hands[oppP] = worlds[k].oppHand.slice();
         env.deck = worlds[k].drawPile.slice();

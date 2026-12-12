@@ -425,6 +425,3 @@ export class AtaraxosModelClient {
     };
   }
 }
-
-// Backward-compatible alias
-export { AtaraxosModelClient as LayaModelClient };

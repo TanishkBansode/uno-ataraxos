@@ -1204,6 +1204,7 @@ engine.on("game_started", (data) => {
   pendingHumanCardImg = null;
   isHumanActing = false;
   isBotThinking = false;
+  botPrefetchPromise = null;
   modelClient.resetGame(true);
   updateWinProbabilityDisplay(0.5);
 
