@@ -116,12 +116,11 @@ python -m uno_ataraxos.train_blueprint \
 
 ---
 
-## 5. Expected Throughput & Milestones
+## 5. Training Throughput & Schedule
 
-- **Rollout Throughput:** 512 parallel environments stepping at > 5,000,000 SPS in C++.
 - **Training Throughput:**
   - Modern CUDA GPUs: > 8,000 samples/sec (< 125 ms/minibatch update) $\to$ 100M steps in ~3.5 hours.
   - Apple Silicon (MPS): > 5,300 samples/sec (< 190 ms/minibatch update) $\to$ 100M steps in ~5 hours.
-- **Milestones:**
+- **Regularization Schedule:**
   - **Stage 1 (0M – 30M steps):** Uniform Legal Policy Magnet ($\alpha_{\text{mag}}: 0.10 \to 0.015$). Voluntary draw rate drops to < 1%.
-  - **Stage 2 (30M – 100M steps):** EMAgnet ($\alpha_{\text{mag}}: 0.04 \to 0.01$) + Dual-Anchor Uniform Floor ($\alpha_{\text{unif\_floor}}: 0.006 \to 0.002$). Duplicate win rate vs `ExpertHeuristicBot` stabilizes between 61.0%–64.5% (peaking at 73.2% in greedy checkpoint evaluation).
+  - **Stage 2 (30M – 100M steps):** EMAgnet ($\alpha_{\text{mag}}: 0.04 \to 0.01$) + Dual-Anchor Uniform Floor ($\alpha_{\text{unif\_floor}}: 0.006 \to 0.002$). Duplicate win rate vs `ExpertHeuristicBot` stabilizes between 61.0%–64.5%.

@@ -1,4 +1,4 @@
-"""Unit Tests for Milestone 8: OOD-Robust 3-Style Portfolio Search & Bayesian Opponent Tracker.
+"""Unit Tests for OOD-Robust 3-Style Portfolio Search & Bayesian Opponent Tracker.
 
 Invariants tested:
 1. 100% Tournament Fairness Guarantee (Tracker touches ONLY public history tokens).

@@ -1,4 +1,4 @@
-"""Diverse-Mixture Streaming Belief Network Trainer for 1v1 UNO (Milestone 4).
+"""Diverse-Mixture Streaming Belief Network Trainer for 1v1 UNO.
 
 Generates diverse online multi-policy trajectories across 256 parallel environments:
 - 50% (128 envs): Blueprint vs Blueprint (loads --blueprint-ckpt)
@@ -277,7 +277,7 @@ def train_belief(
 
     device = get_device()
 
-    # Hardware & precision detection matching Milestone 3B
+    # Hardware & precision detection
     is_cuda = (device.type == "cuda")
     is_mps = (device.type == "mps")
     scaler = None
@@ -299,7 +299,7 @@ def train_belief(
         precision_desc = "CPU float32"
 
     print("=" * 76)
-    print("  UNO-ATARAXOS BELIEF NETWORK STREAMING TRAINER (MILESTONE 4)")
+    print("  UNO-ATARAXOS BELIEF NETWORK STREAMING TRAINER")
     print("=" * 76)
     print(f"Device:            {device} ({precision_desc})")
     print(f"Blueprint Checkpoint: {blueprint_ckpt}")

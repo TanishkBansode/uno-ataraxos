@@ -4,14 +4,12 @@
 Verifies:
 1. Static asset serving (index.html, JS, CSS, ONNX model headers)
 2. GET /api/health
-3. POST /api/predict_choice across all 7 modes:
-   - blueprint
-   - tier1
-   - hybrid
-   - static
-   - risk_averse
-   - online_bayesian
+3. POST /api/predict_choice across all 5 modes:
    - auto
+   - blueprint
+   - mmd_single
+   - portfolio_risk_averse
+   - portfolio_adaptive
 4. Stateless opp_posterior round-trip pass-through and belief_xray payload.
 """
 
@@ -63,6 +61,12 @@ def make_sample_state():
 
 
 def main():
+    search_cfg_path = Path("runs/search_config.json")
+    expected_cfg = {}
+    if search_cfg_path.is_file():
+        with open(search_cfg_path, "r") as f:
+            expected_cfg = json.load(f)
+
     port = find_free_port()
     print(f"Starting serve.py on port {port}...")
 
@@ -99,20 +103,29 @@ def main():
                         data = json.loads(resp.read().decode())
                         if data.get("status") == "ok":
                             server_ready = True
-                            print(f"Server is ready! Winner: {data.get('winner_name')}")
-                            # Assert Health endpoint reports exact Champion from search_config.json
-                            assert data.get("winner_name") == "Adaptive Bayes EV (eta=24, gamma=0)", f"Unexpected winner: {data.get('winner_name')}"
-                            champ_cfg = data.get("champion_config", {})
-                            assert champ_cfg.get("use_portfolio") is True
-                            assert champ_cfg.get("use_adaptive_bayes") is True
-                            assert champ_cfg.get("risk_gamma") == 0.0
-                            assert champ_cfg.get("uniform_mix") == 0.03
-                            assert champ_cfg.get("belief_temp") == 1.0
-                            assert champ_cfg.get("eta") == 24.0
-                            assert champ_cfg.get("depth") == 14
-                            assert champ_cfg.get("bp_floor") == 0.03
-                            assert champ_cfg.get("eb_shrink") == 1.0
-                            print("✓ GET /api/health validated: exact Champion (Adaptive Bayes EV eta=24, gamma=0)")
+                            print(f"Server is ready! Default search: {data.get('default_search_label')}")
+                            expected_label = expected_cfg.get("winner_name", "Portfolio Adaptive EV")
+                            assert data.get("default_search_label") == expected_label, (
+                                f"Unexpected default_search_label: {data.get('default_search_label')} != {expected_label}"
+                            )
+                            default_cfg = data.get("default_config", {})
+                            assert default_cfg.get("use_portfolio") is expected_cfg.get("use_portfolio", True)
+                            assert default_cfg.get("use_adaptive_bayes") is expected_cfg.get("use_adaptive_bayes", True)
+                            assert default_cfg.get("risk_gamma") == float(expected_cfg.get("risk_gamma", 0.0))
+                            assert default_cfg.get("uniform_mix") == float(expected_cfg.get("uniform_mix", 0.03))
+                            assert default_cfg.get("belief_temp") == float(expected_cfg.get("belief_temp", 1.0))
+                            assert default_cfg.get("eta") == float(expected_cfg.get("eta", 24.0))
+                            assert default_cfg.get("depth") == int(expected_cfg.get("depth", 14))
+                            assert default_cfg.get("bp_floor") == float(expected_cfg.get("bp_floor", 0.03))
+                            assert default_cfg.get("eb_shrink") == float(expected_cfg.get("eb_shrink", 1.0))
+                            assert set(data.get("modes_supported", [])) == {
+                                "auto",
+                                "blueprint",
+                                "mmd_single",
+                                "portfolio_risk_averse",
+                                "portfolio_adaptive",
+                            }
+                            print(f"✓ GET /api/health validated against {search_cfg_path} ({expected_label})")
                             break
             except Exception:
                 pass
@@ -144,11 +157,9 @@ def main():
 
         modes_to_test = [
             "blueprint",
-            "tier1",
-            "hybrid",
-            "static",
-            "risk_averse",
-            "online_bayesian",
+            "mmd_single",
+            "portfolio_risk_averse",
+            "portfolio_adaptive",
             "auto",
         ]
 
@@ -185,20 +196,20 @@ def main():
                 assert "belief_xray" in res, f"Missing belief_xray: {res}"
                 assert "active_config" in res, f"Missing active_config: {res}"
 
-                # Strict validation for mode=auto (Adaptive Bayes EV Champion) vs static/risk_averse
+                # Strict validation for mode=auto vs portfolio_risk_averse
                 if m == "auto":
                     ac = res["active_config"]
-                    assert ac["mode"] == "mmd_search"
-                    assert ac["use_portfolio"] is True
-                    assert ac["use_adaptive_bayes"] is True
-                    assert ac["risk_gamma"] == 0.0
-                    assert ac["uniform_mix"] == 0.03
-                    assert ac["belief_temp"] == 1.0
-                    assert ac["eta"] == 24.0
-                    assert ac["depth"] == 14
-                    assert ac["bp_floor"] == 0.03
-                    assert ac["eb_shrink"] == 1.0
-                elif m in ("risk_averse", "static"):
+                    assert ac["mode"] == expected_cfg.get("mode", "mmd_search")
+                    assert ac["use_portfolio"] is expected_cfg.get("use_portfolio", True)
+                    assert ac["use_adaptive_bayes"] is expected_cfg.get("use_adaptive_bayes", True)
+                    assert ac["risk_gamma"] == float(expected_cfg.get("risk_gamma", 0.0))
+                    assert ac["uniform_mix"] == float(expected_cfg.get("uniform_mix", 0.03))
+                    assert ac["belief_temp"] == float(expected_cfg.get("belief_temp", 1.0))
+                    assert ac["eta"] == float(expected_cfg.get("eta", 24.0))
+                    assert ac["depth"] == int(expected_cfg.get("depth", 14))
+                    assert ac["bp_floor"] == float(expected_cfg.get("bp_floor", 0.03))
+                    assert ac["eb_shrink"] == float(expected_cfg.get("eb_shrink", 1.0))
+                elif m == "portfolio_risk_averse":
                     ac = res["active_config"]
                     assert ac["mode"] == "mmd_search"
                     assert ac["use_portfolio"] is True
@@ -212,7 +223,7 @@ def main():
                     assert ac["eb_shrink"] == 1.0
 
                 # Verify stateless opp_posterior pass-through for adaptive modes
-                if m in ("online_bayesian", "hybrid"):
+                if m in ("portfolio_adaptive", "auto"):
                     assert "opp_posterior" in res and res["opp_posterior"] is not None
                     opp_post = res["opp_posterior"]
                     assert "blueprint" in opp_post
@@ -224,8 +235,7 @@ def main():
                 )
 
         print("\n--- 3. Testing Sequential No-Parameter-Bleed Across Mode Switches ---")
-        # Call blueprint -> online_bayesian -> hybrid -> static -> auto
-        bleed_sequence = ["blueprint", "online_bayesian", "hybrid", "static"]
+        bleed_sequence = ["blueprint", "portfolio_adaptive", "mmd_single", "portfolio_risk_averse"]
         final_res = None
         for step_mode in bleed_sequence:
             payload = {
@@ -244,7 +254,7 @@ def main():
                 assert resp.status == 200
                 final_res = json.loads(resp.read().decode())
 
-        # Assert final static call retains exact Ablation B parameters (no bleed from online_bayesian/hybrid!)
+        # Assert final portfolio_risk_averse call retains exact parameters (no bleed!)
         assert final_res is not None
         final_ac = final_res["active_config"]
         assert final_ac["mode"] == "mmd_search", f"Mode bleed: {final_ac['mode']} != mmd_search"
@@ -255,7 +265,7 @@ def main():
         assert final_ac["belief_temp"] == 1.15, f"belief_temp bled over: {final_ac['belief_temp']}"
         assert final_ac["eta"] == 8.0, f"eta bled over: {final_ac['eta']}"
         assert final_ac["depth"] == 14
-        print("✓ Sequential No-Parameter-Bleed Test PASSED: final 'static' call retains exact Ablation B parameters!")
+        print("✓ Sequential No-Parameter-Bleed Test PASSED: final 'portfolio_risk_averse' retains exact parameters!")
 
         print("\n--- 3b. Testing Privacy-Preserving opp_hand_count Payload (No hands_0) ---")
         private_state = dict(sample_state)

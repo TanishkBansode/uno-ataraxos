@@ -1,4 +1,4 @@
-"""Online Bayesian Opponent Tracker for OOD-Robust Search (Milestone 8).
+"""Online Bayesian Opponent Tracker for OOD-Robust Search.
 
 Strictly within-game, 100% tournament-fair:
 Uses ONLY observed public actions and marginalized predictions from our own previous

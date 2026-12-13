@@ -1,4 +1,4 @@
-"""Hard-Masked Autoregressive Generative Belief Network for 1v1 UNO (Milestone 4).
+"""Hard-Masked Autoregressive Generative Belief Network for 1v1 UNO.
 
 Models p(opp_hand | imperfect_state) autoregressively over a canonical descending
 multiset sequence c_0 >= c_1 >= ... >= c_{k-1}.

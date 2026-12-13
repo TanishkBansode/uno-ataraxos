@@ -1,4 +1,4 @@
-"""Regression tests for Phase 2 & Phase 3 C++, server, RL, search, and CFR fixes."""
+"""Regression tests for C++, server, RL, and search fixes."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ import torch
 import uno_ataraxos as ua
 from uno_ataraxos import UnoEngine, VecUnoEnv
 from uno_ataraxos.belief import UnoBeliefNet
-from uno_ataraxos.endgame_cfr import solve_endgame_pdcfr
 from uno_ataraxos.networks import UnoActorNet
 from uno_ataraxos.opponent_model import OnlineOpponentTracker
 from uno_ataraxos.rl_math import get_device, masked_log_softmax, masked_reverse_kl
@@ -130,7 +129,7 @@ def test_serve_predict_lock_and_concurrency():
         def __init__(self):
             self.opp_tracker = tracker
             self.actor_net = DummyActor()
-            self.mode = "hybrid"
+            self.mode = "mmd_search"
             self.use_portfolio = True
             self.use_adaptive_bayes = True
             self.portfolio_weights = (0.5, 0.3, 0.2)
@@ -174,7 +173,7 @@ def test_serve_predict_lock_and_concurrency():
         "consecutive_passes": 0,
     }
 
-    modes = ["blueprint", "static"] * 4
+    modes = ["blueprint", "portfolio_risk_averse"] * 4
 
     def worker(m: str):
         res = server.predict(state_data, mode=m)
@@ -302,44 +301,3 @@ def test_search_respects_K_cap():
         seed=42,
     )
     assert pool.num_envs == 2 * 32, f"Expected pool.num_envs == 64 (2 * 32), got {pool.num_envs}"
-
-
-def test_endgame_cfr_dcfr_strategy_weighting():
-    """Verify solve_endgame_pdcfr returns valid probabilities and DCFR+ weighting scales as t^2."""
-    device = get_device()
-    actor = UnoActorNet().to(device)
-    belief = UnoBeliefNet().to(device)
-    actor.eval()
-    belief.eval()
-
-    eng = UnoEngine(42)
-    eng.load_state_ids([40, 5], [13, 17], [20, 21, 22, 23], [0], 0, 0, 0, 0, 10, 0)
-
-    res = solve_endgame_pdcfr(
-        root_engine=eng,
-        actor_net=actor,
-        belief_net=belief,
-        K=4,
-        M_max=4,
-        iterations=10,
-        deterministic=True,
-    )
-    probs = res.search_probs.detach().cpu().numpy()
-    assert abs(float(probs.sum()) - 1.0) < 1e-4
-    assert (probs >= 0.0).all()
-
-    # Unit check: cum = cum * (t/(t+1))**2 + sigma weights iteration t proportionally to t^2
-    T = 10
-    gamma = 2.0
-    cum = np.zeros(T, dtype=np.float64)
-    for t in range(1, T + 1):
-        t_gamma = (t / (t + 1.0)) ** gamma
-        sigma = np.zeros(T, dtype=np.float64)
-        sigma[t - 1] = 1.0
-        cum = cum * t_gamma + sigma
-
-    # After loop, cum[t-1] / cum[-1] must equal ((t + 1) / (T + 1))^2
-    for t in range(1, T + 1):
-        expected_ratio = ((t + 1) / (T + 1)) ** 2
-        actual_ratio = cum[t - 1] / cum[-1]
-        assert abs(actual_ratio - expected_ratio) < 1e-9

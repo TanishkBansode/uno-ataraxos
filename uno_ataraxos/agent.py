@@ -1,9 +1,8 @@
-"""Deployment Wrapper: AtaraxosUnoAgent (Milestone 5).
+"""Deployment Wrapper: AtaraxosUnoAgent.
 
-Unified deployment agent operating in three selectable modes:
-1. "blueprint"  - Pure neural blueprint policy (zero search, ~0.8 ms).
-2. "mmd_search" - Tier-1 Update-Equivalence Tabular MMD Search.
-3. "hybrid"     - Tier-1 MMD Search + Tier-2 Low-Card Endgame PDCFR+ solver.
+Unified deployment agent operating in two selectable modes:
+1. "blueprint"  - Pure neural blueprint policy (zero search).
+2. "mmd_search" - Update-Equivalence Tabular MMD Search over belief-sampled worlds.
 
 Features:
 - Native fast C++ evaluation via act_from_engine(engine_or_vec).
@@ -24,7 +23,6 @@ import torch
 import uno_ataraxos as ua
 from uno_ataraxos import UnoEngine, VecUnoEnv
 from uno_ataraxos.belief import UnoBeliefNet
-from uno_ataraxos.endgame_cfr import solve_endgame_pdcfr
 from uno_ataraxos.networks import UnoActorNet, UnoQCriticNet
 from uno_ataraxos.rl_math import (
     get_device,
@@ -43,7 +41,7 @@ class AtaraxosUnoAgent:
         blueprint_ckpt: Union[str, Path, dict],
         belief_ckpt: Optional[Union[str, Path, dict]] = None,
         critic_ckpt: Optional[Union[str, Path, dict]] = None,
-        mode: str = "hybrid",
+        mode: str = "mmd_search",
         device: Optional[torch.device] = None,
         K: Optional[int] = None,
         depth: Optional[int] = None,
@@ -52,8 +50,6 @@ class AtaraxosUnoAgent:
         rollout_temp: Optional[float] = None,
         bp_floor: Optional[float] = None,
         eb_shrink: Optional[float] = None,
-        iterations: int = 150,
-        M_max: int = 16,
         max_total_worlds: Optional[int] = None,
         leaf_eval: Optional[str] = None,
         search_config_path: Optional[Union[str, Path]] = None,
@@ -65,8 +61,8 @@ class AtaraxosUnoAgent:
         belief_temp: Optional[float] = None,
         uniform_mix: Optional[float] = None,
     ):
-        if mode not in ("blueprint", "mmd_search", "hybrid"):
-            raise ValueError(f"Unknown mode: {mode}. Choose from ('blueprint', 'mmd_search', 'hybrid')")
+        if mode not in ("blueprint", "mmd_search"):
+            raise ValueError(f"Unknown mode: {mode}. Choose from ('blueprint', 'mmd_search')")
 
         self.mode = mode
         self.device = device or get_device()
@@ -99,9 +95,6 @@ class AtaraxosUnoAgent:
         default_leaf = "critic" if critic_ckpt is not None else "wdl"
         self.leaf_eval = leaf_eval if leaf_eval is not None else loaded_cfg.get("leaf_eval", default_leaf)
 
-        self.iterations = iterations
-        self.M_max = M_max
-
         # 1. Load Blueprint Actor
         self.actor_net = UnoActorNet().to(self.device)
         if isinstance(blueprint_ckpt, (str, Path)):
@@ -116,7 +109,7 @@ class AtaraxosUnoAgent:
 
         # 2. Load Belief Net (if needed for search)
         self.belief_net: Optional[UnoBeliefNet] = None
-        if self.mode in ("mmd_search", "hybrid"):
+        if self.mode == "mmd_search":
             if belief_ckpt is not None:
                 self.belief_net = UnoBeliefNet().to(self.device)
                 if isinstance(belief_ckpt, (str, Path)):
@@ -165,7 +158,7 @@ class AtaraxosUnoAgent:
 
     def _warmup(self) -> None:
         """1-step forward pass & search warmup to prime PyTorch MPS/CUDA kernel caches."""
-        if self.mode in ("mmd_search", "hybrid") and self.belief_net is not None:
+        if self.mode == "mmd_search" and self.belief_net is not None:
             dummy_eng = UnoEngine(42)
             dummy_eng.reset()
             cf = torch.from_numpy(dummy_eng.get_card_features_actor(0)).unsqueeze(0).to(self.device)
@@ -255,18 +248,8 @@ class AtaraxosUnoAgent:
             self.last_result = None
             return chosen, None
 
-        # Mode 2 or 3: Search
-        # Check Tier-2 low-card endgame trigger
-        my_hand_size = len(eng.get_hand_ids(curr_p))
-        opp_hand_size = len(eng.get_hand_ids(1 - curr_p))
+        # Mode 2: MMD Search
         num_legal = len(legal_actions)
-
-        is_endgame = (
-            self.mode == "hybrid"
-            and my_hand_size <= 3
-            and opp_hand_size <= 3
-            and num_legal >= 2
-        )
 
         # Determine opponent style weights and belief tempering
         if self.use_adaptive_bayes:
@@ -280,51 +263,37 @@ class AtaraxosUnoAgent:
             u_mix = self.uniform_mix if self.uniform_mix is not None else 0.03
             curr_weights = self.portfolio_weights
 
-        if is_endgame:
-            res = solve_endgame_pdcfr(
-                root_engine=eng,
-                actor_net=self.actor_net,
-                belief_net=self.belief_net,
-                q_critic_net=self.critic_net,
-                K=self.K,
-                M_max=self.M_max,
-                iterations=self.iterations,
-                deterministic=deterministic,
-                belief_temp=b_temp,
-                uniform_mix=u_mix,
-            )
-        else:
-            # Reusable rollout pool with adaptive world budget (up to 256 paired worlds on low-branching turns)
-            K_eff = min(self.K, 256, max(32, self.max_total_worlds // max(1, num_legal)))
-            needed_slots = num_legal * K_eff
-            if self.rollout_pool is None:
-                self.rollout_pool = VecUnoEnv(num_envs=needed_slots, seed=42, auto_reset=False)
-            elif self.rollout_pool.num_envs != needed_slots:
-                self.rollout_pool.resize(needed_slots)
+        # Reusable rollout pool with adaptive world budget (up to 256 paired worlds on low-branching turns)
+        K_eff = min(self.K, 256, max(32, self.max_total_worlds // max(1, num_legal)))
+        needed_slots = num_legal * K_eff
+        if self.rollout_pool is None:
+            self.rollout_pool = VecUnoEnv(num_envs=needed_slots, seed=42, auto_reset=False)
+        elif self.rollout_pool.num_envs != needed_slots:
+            self.rollout_pool.resize(needed_slots)
 
-            res = ataraxos_mmd_search(
-                root_engine=eng,
-                actor_net=self.actor_net,
-                belief_net=self.belief_net,
-                q_critic_net=self.critic_net,
-                rollout_pool=self.rollout_pool,
-                K=self.K,
-                depth=self.depth,
-                eta=self.eta,
-                tau=self.tau,
-                rollout_temp=self.rollout_temp,
-                bp_floor=self.bp_floor,
-                eb_shrink=self.eb_shrink,
-                uniform_mix=u_mix,
-                max_total_worlds=self.max_total_worlds,
-                leaf_eval=self.leaf_eval,
-                deterministic=deterministic,
-                use_portfolio=self.use_portfolio,
-                portfolio_weights=curr_weights,
-                risk_gamma=self.risk_gamma,
-                belief_temp=b_temp,
-                return_ply1_opp_pred=self.use_adaptive_bayes,
-            )
+        res = ataraxos_mmd_search(
+            root_engine=eng,
+            actor_net=self.actor_net,
+            belief_net=self.belief_net,
+            q_critic_net=self.critic_net,
+            rollout_pool=self.rollout_pool,
+            K=self.K,
+            depth=self.depth,
+            eta=self.eta,
+            tau=self.tau,
+            rollout_temp=self.rollout_temp,
+            bp_floor=self.bp_floor,
+            eb_shrink=self.eb_shrink,
+            uniform_mix=u_mix,
+            max_total_worlds=self.max_total_worlds,
+            leaf_eval=self.leaf_eval,
+            deterministic=deterministic,
+            use_portfolio=self.use_portfolio,
+            portfolio_weights=curr_weights,
+            risk_gamma=self.risk_gamma,
+            belief_temp=b_temp,
+            return_ply1_opp_pred=self.use_adaptive_bayes,
+        )
 
         if self.use_adaptive_bayes and res.ply1_opp_pred is not None:
             self.opp_tracker.cache_ply1_prediction(eng.turn_count + 1, res.ply1_opp_pred)

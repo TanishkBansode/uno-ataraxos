@@ -27,7 +27,7 @@ export class AtaraxosModelClient {
     this._workerLoadingPromise = null;
     this.preferInBrowser = false;
     this.timeoutMs = CONFIG.INFERENCE_TIMEOUT_MS;
-    this.currentMode = "auto"; // "auto" | "blueprint" | "online_bayesian" | "hybrid" | "risk_averse" | "static" | "tier1"
+    this.currentMode = "auto"; // "auto" | "blueprint" | "mmd_single" | "portfolio_risk_averse" | "portfolio_adaptive"
     this.oppPosterior = null; // Stateless opponent tracking JSON pass-through
 
     this.telemetry = {

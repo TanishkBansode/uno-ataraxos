@@ -6,8 +6,8 @@ Serves:
 2. GET `/api/health`: Service health check.
 3. POST `/api/predict_choice`:
    - Backed by AtaraxosUnoAgent.
-   - Seamlessly supports ALL 6 modes:
-     `blueprint`, `tier1`, `hybrid`, `static`, `risk_averse`, `online_bayesian`, plus `auto` (reading `runs/search_config.json`).
+   - Supports modes:
+     `auto` (reads `runs/search_config.json`), `blueprint`, `mmd_single`, `portfolio_risk_averse`, `portfolio_adaptive`.
    - 100% Stateless: pass-through JSON `opp_posterior` tracking across turns and games!
    - Returns: `{ action_id, action_key, action_probs, win_prob, mode_used, latency_ms, belief_xray, opp_posterior }`.
 
@@ -75,7 +75,7 @@ class AtaraxosUnoServer:
             except Exception as e:
                 print(f"[Warning] Could not load search config from {cfg_file}: {e}")
 
-        # Initialize Agent with hybrid capabilities
+        # Initialize Agent
         if not os.path.isfile(self.blueprint_ckpt):
             print(f"[Notice] PyTorch blueprint checkpoint not found at '{self.blueprint_ckpt}'.")
             print("         Serving static web assets from `web/` (browser will run bundled ONNX models).")
@@ -87,7 +87,7 @@ class AtaraxosUnoServer:
                 blueprint_ckpt=blueprint_ckpt,
                 belief_ckpt=belief_ckpt,
                 critic_ckpt=critic_ckpt,
-                mode="hybrid",
+                mode="mmd_search",
                 device=self.device,
                 search_config_path=search_config_path,
                 warmup=True,
@@ -98,7 +98,7 @@ class AtaraxosUnoServer:
         """Resolve requested mode string to full parameter dict with ZERO parameter bleed."""
         mode_clean = (requested_mode or "auto").strip().lower()
 
-        # 1. Auto Champion (loaded from runs/search_config.json)
+        # 1. Auto (loaded from runs/search_config.json)
         if mode_clean == "auto":
             return {
                 "mode": self.search_cfg.get("mode", "mmd_search"),
@@ -115,11 +115,11 @@ class AtaraxosUnoServer:
                 "eta": float(self.search_cfg.get("eta", 24.0)),
                 "tau": float(self.search_cfg.get("tau", 0.002)),
                 "max_total_worlds": int(self.search_cfg.get("max_total_worlds", 512)),
-                "technique_label": self.search_cfg.get("winner_name", "Adaptive Bayes EV (eta=24, gamma=0)"),
+                "technique_label": self.search_cfg.get("winner_name", "Portfolio Adaptive EV (eta=24, gamma=0)"),
             }
 
-        # 1b. Static Risk-Averse Portfolio (Ablation B)
-        elif mode_clean in ("risk_averse", "static"):
+        # 2. Portfolio Static Risk-Averse
+        elif mode_clean == "portfolio_risk_averse":
             return {
                 "mode": "mmd_search",
                 "use_portfolio": True,
@@ -135,10 +135,10 @@ class AtaraxosUnoServer:
                 "eta": 8.0,
                 "tau": 0.002,
                 "max_total_worlds": 512,
-                "technique_label": "Ablation B: Static Risk-Averse Portfolio",
+                "technique_label": "Portfolio Static Risk-Averse",
             }
 
-        # 2. Control A: Pure 100M Blueprint
+        # 3. Pure 100M Blueprint
         elif mode_clean == "blueprint":
             return {
                 "mode": "blueprint",
@@ -155,11 +155,11 @@ class AtaraxosUnoServer:
                 "eta": 8.0,
                 "tau": 0.002,
                 "max_total_worlds": 512,
-                "technique_label": "Control A: Pure 100M Blueprint",
+                "technique_label": "Pure 100M Blueprint",
             }
 
-        # 3. Adaptive Bayesian Portfolio (Tier-1 EV)
-        elif mode_clean == "online_bayesian":
+        # 4. Portfolio Adaptive Bayesian EV
+        elif mode_clean == "portfolio_adaptive":
             return {
                 "mode": "mmd_search",
                 "use_portfolio": True,
@@ -175,31 +175,11 @@ class AtaraxosUnoServer:
                 "eta": 24.0,
                 "tau": 0.002,
                 "max_total_worlds": 512,
-                "technique_label": "Adaptive Bayesian Portfolio (Tier-1 EV)",
+                "technique_label": "Portfolio Adaptive Bayesian EV",
             }
 
-        # 4. Ablation D: Adaptive Bayesian Hybrid (+ Endgame PDCFR+)
-        elif mode_clean == "hybrid":
-            return {
-                "mode": "hybrid",
-                "use_portfolio": True,
-                "use_adaptive_bayes": True,
-                "portfolio_weights": (0.50, 0.30, 0.20),
-                "risk_gamma": 4.0,
-                "uniform_mix": None,  # dynamic from tracker
-                "belief_temp": None,  # dynamic from tracker
-                "rollout_temp": 0.0,
-                "depth": 14,
-                "bp_floor": 0.03,
-                "eb_shrink": 1.0,
-                "eta": 8.0,
-                "tau": 0.002,
-                "max_total_worlds": 512,
-                "technique_label": "Ablation D: Adaptive Bayesian Hybrid (+ Endgame PDCFR+)",
-            }
-
-        # 5. Clean Single-Style Tier-1 MMD Search
-        elif mode_clean in ("tier1", "mmd_search"):
+        # 5. Single-Policy MMD Search
+        elif mode_clean in ("mmd_single", "mmd_search"):
             return {
                 "mode": "mmd_search",
                 "use_portfolio": False,
@@ -215,7 +195,7 @@ class AtaraxosUnoServer:
                 "eta": 8.0,
                 "tau": 0.002,
                 "max_total_worlds": 512,
-                "technique_label": "Tier-1 MMD Search (Single Style)",
+                "technique_label": "Single-Policy MMD Search",
             }
 
         else:
@@ -227,7 +207,7 @@ class AtaraxosUnoServer:
         mode: str = "auto",
         opp_posterior: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Stateless decision endpoint supporting all verified Milestone 8 modes."""
+        """Stateless decision endpoint supporting all configured search modes."""
         if self.agent is None:
             raise RuntimeError(
                 "PyTorch checkpoint not found on server. "
@@ -490,7 +470,7 @@ class AtaraxosHttpHandler(SimpleHTTPRequestHandler):
                     "message": "Serving static web assets. Client using bundled in-browser ONNX engine.",
                 }
             else:
-                champ_cfg = self.server_backend.resolve_mode_config("auto")
+                default_cfg = self.server_backend.resolve_mode_config("auto")
                 payload = {
                     "status": "ok",
                     "agent_loaded": True,
@@ -498,18 +478,15 @@ class AtaraxosHttpHandler(SimpleHTTPRequestHandler):
                     "device": str(self.server_backend.device),
                     "blueprint_ckpt": self.server_backend.blueprint_ckpt,
                     "belief_ckpt": self.server_backend.belief_ckpt,
-                    "winner_name": self.server_backend.search_cfg.get("winner_name", "Ablation B (Static Risk-Averse)"),
-                    "champion_score": self.server_backend.search_cfg.get("score_3axis", 58.33),
+                    "default_search_label": self.server_backend.search_cfg.get("winner_name", "Portfolio Adaptive EV"),
                     "search_config": self.server_backend.search_cfg,
-                    "champion_config": champ_cfg,
+                    "default_config": default_cfg,
                     "modes_supported": [
                         "auto",
                         "blueprint",
-                        "online_bayesian",
-                        "hybrid",
-                        "risk_averse",
-                        "static",
-                        "tier1",
+                        "mmd_single",
+                        "portfolio_risk_averse",
+                        "portfolio_adaptive",
                     ],
                 }
             self.wfile.write(json.dumps(payload, indent=2).encode("utf-8"))
@@ -610,7 +587,7 @@ def run_server():
     print(f"📁 Serving static assets from: {static_path}")
     print(f"⚡ Endpoints:")
     print(f"   - GET  /api/health")
-    print(f"   - POST /api/predict_choice (Modes: blueprint, tier1, hybrid, static, risk_averse, online_bayesian, auto)")
+    print(f"   - POST /api/predict_choice (Modes: auto, blueprint, mmd_single, portfolio_risk_averse, portfolio_adaptive)")
     print(f"=======================================================\n")
 
     try:

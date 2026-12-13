@@ -2,7 +2,7 @@
 """Interactive Terminal 1v1 UNO CLI with live Belief X-Ray and Move Equity Display.
 
 Usage:
-    python scripts/play.py --mode hybrid --blueprint runs/blueprint_100m/latest.pt --belief runs/belief_20m/best.pt --xray
+    python scripts/play.py --mode mmd_search --blueprint runs/blueprint_100m/latest.pt --belief runs/belief_20m/best.pt --xray
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ def color_card(card_str: str) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description="Play 1v1 UNO vs Ataraxos AI with Belief X-Ray")
-    parser.add_argument("--mode", type=str, default="hybrid", choices=["blueprint", "mmd_search", "hybrid"], help="Agent mode")
+    parser.add_argument("--mode", type=str, default="mmd_search", choices=["blueprint", "mmd_search"], help="Agent mode")
     parser.add_argument("--blueprint", type=str, default="runs/blueprint_100m/latest.pt", help="Path to blueprint checkpoint")
     parser.add_argument("--belief", type=str, default="runs/belief_20m/best.pt", help="Path to belief checkpoint")
     parser.add_argument("--critic", type=str, default=None, help="Path to critic checkpoint")

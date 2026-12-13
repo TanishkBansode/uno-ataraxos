@@ -70,7 +70,6 @@ from uno_ataraxos.rl_math import (
 from uno_ataraxos.networks import (
     RMSNorm,
     SwiGLU,
-    TransformerBlock,
     UnoBackbone,
     UnoActorNet,
     UnoQCriticNet,
@@ -131,7 +130,6 @@ __all__ = [
     # Networks
     "RMSNorm",
     "SwiGLU",
-    "TransformerBlock",
     "UnoBackbone",
     "UnoActorNet",
     "UnoQCriticNet",

@@ -1,4 +1,4 @@
-"""Card-Game SOTA Hybrid Neural Architectures for uno-ataraxos (Milestone 2.5).
+"""Hybrid Neural Architectures for uno-ataraxos.
 
 Replaces slow quadratic self-attention over fixed card tokens with:
 1. Dense Card-Table GEMM Encoder (388/442 -> 256)
@@ -43,24 +43,6 @@ class SwiGLU(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x1, x2 = self.w12(x).chunk(2, dim=-1)
         return self.w3(F.silu(x1) * x2)
-
-
-class TransformerBlock(nn.Module):
-    """Lightweight legacy TransformerBlock preserved for backward compatibility."""
-
-    def __init__(self, d_model: int, n_heads: int, d_ff: int):
-        super().__init__()
-        self.norm1 = RMSNorm(d_model)
-        self.attn = nn.MultiheadAttention(d_model, n_heads, batch_first=True)
-        self.norm2 = RMSNorm(d_model)
-        self.ffn = SwiGLU(d_model, d_ff)
-
-    def forward(self, x: torch.Tensor, attn_mask: torch.Tensor | None = None) -> torch.Tensor:
-        h = self.norm1(x)
-        out, _ = self.attn(h, h, h, need_weights=False)
-        x = x + out
-        x = x + self.ffn(self.norm2(x))
-        return x
 
 
 class UnoHybridBackbone(nn.Module):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diagnostic Script: Blueprint Voluntary Draw & Policy Stubbornness Profile (Milestone 7).
+"""Diagnostic Script: Blueprint Voluntary Draw & Policy Stubbornness Profile.
 
 Runs 500 games (250 self-play + 250 vs ExpertHeuristicBot) with runs/blueprint_100m/latest.pt
 and reports:

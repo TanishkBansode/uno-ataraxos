@@ -232,17 +232,17 @@ def benchmark():
     print(f"  Peak Process RAM:                {peak_ram:.2f} MB")
     print("-" * 72)
 
-    # 4. Comparative Speedup vs Milestone 2 Baseline
-    m2_inf_baseline_ms = 194.80
-    m2_train_baseline_ms = 3376.76
+    # 4. Comparative Speedup vs Reference Baseline
+    base_inf_ms = 194.80
+    base_train_ms = 3376.76
     best_inf_ms = min(fp32_inf_ms, bf16_inf_ms)
     best_train_ms = min(fp32_train_ms, bf16_train_ms)
-    speedup_inf = m2_inf_baseline_ms / best_inf_ms
-    speedup_train = m2_train_baseline_ms / best_train_ms
+    speedup_inf = base_inf_ms / best_inf_ms
+    speedup_train = base_train_ms / best_train_ms
 
-    print("SPEEDUP VS MILESTONE 2 BASELINE (194.8 ms inf / 3,376.8 ms train):")
-    print(f"  Actor Rollout Inference Speedup:  {speedup_inf:.2f}x ({m2_inf_baseline_ms:.1f} ms -> {best_inf_ms:.2f} ms)")
-    print(f"  Full Training Step Speedup:       {speedup_train:.2f}x ({m2_train_baseline_ms:.1f} ms -> {best_train_ms:.2f} ms)")
+    print("SPEEDUP VS REFERENCE BASELINE (194.8 ms inf / 3,376.8 ms train):")
+    print(f"  Actor Rollout Inference Speedup:  {speedup_inf:.2f}x ({base_inf_ms:.1f} ms -> {best_inf_ms:.2f} ms)")
+    print(f"  Full Training Step Speedup:       {speedup_train:.2f}x ({base_train_ms:.1f} ms -> {best_train_ms:.2f} ms)")
     print("=" * 72)
 
 

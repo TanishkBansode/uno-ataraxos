@@ -1,11 +1,11 @@
-"""Ataraxos Update-Equivalence Tabular MMD Search (Milestone 7 Upgraded).
+"""Ataraxos Update-Equivalence Tabular MMD Search.
 
-Implements exact Maximum Entropy Mirror Descent (MMD) policy improvement
+Implements Magnetic Mirror Descent (MMD) policy improvement
 over Common Random Numbers (CRN) paired belief worlds:
 
     pi_search(a) proportional to [ pi_bp(a) * U(a)^(eta * tau) * exp(eta * Q_eff(a)) ]^(1 / (1 + eta * tau))
 
-Research Upgrades (Ataraxos arXiv:2511.07312v2 Tables S21 & S31):
+Search Features:
 1. rollout_temp: Deterministic argmax rollouts (temp=0.0) or softmax sampling (temp>0.0).
 2. bp_floor: Uniform legal mixture floor capping stubborn 99.9% blueprint lockouts without blurring 60/40 mixed turns.
 3. eb_shrink: Paired Empirical-Bayes signal/noise shrinkage filter over CRN worlds.
@@ -117,7 +117,7 @@ def ataraxos_mmd_search(
     belief_temp: float = 1.0,
     return_ply1_opp_pred: bool = False,
 ) -> SearchResult:
-    """Run Tier-1 Ataraxos Update-Equivalence Tabular MMD Search.
+    """Run Ataraxos Update-Equivalence Tabular MMD Search.
 
     Args:
         root_engine: C++ UnoEngine instance at the current root state.

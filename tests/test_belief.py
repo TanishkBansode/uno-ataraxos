@@ -1,4 +1,4 @@
-"""Exhaustive Unit, Invariant, and Mathematical Parity Tests for Milestone 4 Belief Network.
+"""Exhaustive Unit, Invariant, and Mathematical Parity Tests for UnoBeliefNet.
 
 Tests:
 1. test_01_50000_step_provenance_invariant: 0 <= opp_hand <= eligible holds 100.00%

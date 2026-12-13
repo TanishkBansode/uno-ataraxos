@@ -1,4 +1,4 @@
-# Ataraxos-UNO: Imperfect-Information Self-Play, Hard-Masked Autoregressive Belief Modeling, and Risk-Averse Portfolio Search for 1v1 UNO
+# Ataraxos-UNO: Imperfect-Information Self-Play, Hard-Masked Autoregressive Belief Modeling, and Portfolio Search for 1v1 UNO
 
 **Technical Report** · Repository: [`uno-ataraxos`](https://github.com/TanishkBansode/uno-ataraxos)
 
@@ -6,26 +6,26 @@
 
 ## Abstract
 
-We present **Ataraxos-UNO**, a reinforcement learning and test-time search system for two-player competitive UNO with same-type draw stacking. Adapting the Ataraxos paradigm (Sokota et al., 2026) to a finite-deck shedding game with non-alternating turn dynamics, we combine: (i) a 100M-step self-play blueprint trained via Variance-Reduced Policy Optimization (VRPO; Fan & Farina, 2026) with non-alternating Expected SARSA($\lambda$), two-stage Dual-Anchor EMAgnet regularization (Maidment et al., 2026), and exact on-policy $S_4$ color-permutation augmentation; (ii) a hard-masked autoregressive belief network over canonical descending hand multisets that guarantees zero dead-end samples and enforces exact post-reshuffle card provenance, improving opponent-hand log-likelihood by $+1.19$ nats/hand over an exact multivariate hypergeometric prior; and (iii) a three-style portfolio extension of Magnetic Mirror Descent (MMD) search with entropic soft-minimax value aggregation and Empirical-Bayes paired shrinkage to mitigate rollout overfitting against out-of-distribution (OOD) opponents. In mirrored duplicate-deck evaluations, the 100M-step blueprint achieves a $64.5\%$ win rate (500 games) against a hand-crafted tournament heuristic and independently discovers strategic voluntary drawing ($12.45\%$ of turns, $93.9\%$ of which preserve Wild or stack-counter cards). Across a controlled 2,400-game duplicate ablation spanning three opponent classes (Blueprint, Expert Heuristic, and a 15M-step Neural Exploiter), static risk-averse portfolio search raises the three-axis average win rate from $55.3\%$ to $58.3\%$ ($+3.0$ percentage points; $66.0\%$ vs. Expert). The trained actor and belief models ($\approx 17.8\text{ MB}$ ONNX) also run client-side in the browser via WebGPU/WASM with exact feature and transition parity.
+We present **Ataraxos-UNO**, a reinforcement learning and test-time search agent for two-player competitive UNO with same-type draw stacking, designed to run client-side in a web browser. Adapting the Ataraxos paradigm (Sokota et al., 2026) to a finite-deck shedding game with non-alternating turn dynamics, the system combines three components: (i) a 100M-step self-play blueprint trained via Variance-Reduced Policy Optimization (VRPO; Fan & Farina, 2026) with non-alternating Expected SARSA($\lambda$), two-stage EMAgnet regularization (Maidment et al., 2026), and exact on-policy $S_4$ color-permutation augmentation; (ii) a hard-masked autoregressive belief network over canonical descending hand multisets that guarantees zero dead-end samples and enforces exact post-reshuffle card provenance, improving opponent-hand log-likelihood by $+1.19$ nats/hand over an exact multivariate hypergeometric prior; and (iii) configurable test-time Magnetic Mirror Descent (MMD) search over belief-sampled worlds, including a three-style opponent rollout portfolio, online Bayesian opponent tracking, and entropic risk-averse aggregation to mitigate rollout overfitting against out-of-distribution (OOD) opponents. In mirrored duplicate-deck evaluations, the 100M-step blueprint achieves a $64.5\%$ win rate (500 games) against a tournament-oriented heuristic baseline and independently discovers strategic voluntary drawing ($12.45\%$ of turns, $93.9\%$ of which preserve Wild or stack-counter cards). Across a preliminary 1,800-game duplicate comparison spanning three opponent classes (Blueprint, Expert Heuristic, and a 15M-step Neural Exploiter), portfolio MMD search improves the three-axis average win rate from $55.3\%$ to $58.3\%$ ($+3.0$ percentage points; $66.0\%$ vs. Expert). The trained actor and belief models ($\approx 17.8\text{ MB}$ ONNX) execute 100% client-side in a browser Web Worker via WebGPU/WASM with verified feature and rollout parity.
 
 ---
 
 ## 1. Introduction
 
-Imperfect-information games (IIGs) require agents to reason jointly over hidden-state inference, strategic deception, and opponent modeling. While counterfactual regret minimization (CFR; Zinkevich et al., 2007) and subgame solving have achieved landmark results in poker (Brown & Sandholm, 2019), scaling equilibrium learning and test-time planning to games with large private-state spaces and long horizons remains computationally demanding. Recently, Ataraxos (Sokota et al., 2026) demonstrated that regularized policy-gradient self-play paired with generative belief modeling and lightweight update-equivalence search achieves superhuman performance in Stratego and strong play in Hanabi and Dou Dizhu at modest compute budgets.
+Imperfect-information games (IIGs) require agents to reason jointly over hidden-state inference, strategic deception, and opponent modeling. Recently, Ataraxos (Sokota et al., 2026) demonstrated that regularized policy-gradient self-play paired with generative belief modeling and lightweight update-equivalence search achieves strong play across large hidden-information games at practical compute budgets.
 
-Two-player (1v1) tournament UNO with same-type draw stacking serves as a compact yet structurally interesting testbed for studying these methods under three properties that break standard alternating-turn assumptions:
+Two-player (1v1) tournament UNO with same-type draw stacking provides a compact testbed with three structural properties that depart from standard alternating-turn games:
 
-1. **Non-Alternating Action Chains.** Under official two-player UNO rules, both `Skip` and `Reverse` skip the opponent's turn (16 extra-turn cards in a 108-card deck), enabling multi-card shedding chains by the same player without interleaving opponent moves.
+1. **Non-Alternating Action Chains.** Under official two-player UNO rules, both `Skip` and `Reverse` skip the opponent's turn (16 extra-turn cards in a 108-card deck), allowing consecutive multi-card sequences by the same player without interleaving opponent decisions.
 2. **Finite-Deck Reshuffle Provenance.** Recycling the discard pile upon deck exhaustion partitions unseen cards into pre-reshuffle and post-reshuffle pools. Tracking public draws since the last reshuffle yields exact deterministic upper bounds on the opponent's hand multiset.
-3. **Voluntary Draw Hoarding and Stack Escalation.** Players may legally draw a card even when holding playable cards—creating a trade-off between tempo and retaining Wild or draw-stack counters (`+2` on `+2`, `+4` on `+4`)—while same-type stacking creates sharp terminal swings.
+3. **Voluntary Draw Hoarding and Stack Escalation.** Players may legally draw a card even when holding playable cards—creating a trade-off between tempo and retaining Wild or draw-stack counters (`+2` on `+2`, `+4` on `+4`)—while same-type stacking induces sharp terminal swings.
 
 ### Contributions
 
-- **Non-Alternating VRPO + Dual-Anchor EMAgnet Blueprint.** We extend VRPO Expected SARSA($\lambda$) with a turn-continuity sign factor $\sigma_t \in \{+1, -1\}$ for extra-turn chains, pair it with a two-stage uniform-to-EMAgnet schedule with a persistent uniform entropy floor, and enforce exact on-policy importance alignment ($r_t = 1$) under per-step $S_4$ color-permutation augmentation.
-- **Provenance-Exact, Zero-Dead-End Autoregressive Belief Modeling.** We factorize $p(\mathcal{H}_{-i} \mid I_i)$ over canonical descending card multisets and prove that a cumulative-mass lower bound guarantees zero sampling dead ends while respecting exact 108-card and post-reshuffle provenance bounds.
-- **OOD-Robust Portfolio MMD Search and Online Style Tracking.** We diagnose rollout overfitting in single-policy update-equivalence search and introduce a three-style opponent rollout portfolio combined with entropic soft-minimax aggregation, Empirical-Bayes paired shrinkage, and a tournament-fair Bayesian opponent tracker updated strictly from public action history.
-- **Empirical Evaluation and Client-Side Deployment.** We evaluate blueprint emergence, belief calibration, and a 2,400-game controlled search ablation, and verify numerical parity across PyTorch, ONNX Runtime (WebGPU/WASM), and browser-side portfolio search.
+- **Non-Alternating VRPO + EMAgnet Self-Play Blueprint.** We generalize VRPO Expected SARSA($\lambda$) with a turn-continuity sign factor $\sigma_t \in \{+1, -1\}$ for extra-turn chains, pair it with a two-stage uniform-to-EMAgnet schedule plus a small uniform KL floor, and maintain exact on-policy importance alignment ($r_t = 1$) under per-step $S_4$ color-permutation augmentation.
+- **Provenance-Exact, Zero-Dead-End Autoregressive Belief Network.** We factorize $p(\mathcal{H}_{-i} \mid I_i)$ over canonical descending card multisets and prove that a cumulative-mass lower bound guarantees zero sampling dead ends while respecting exact 108-card and post-reshuffle provenance constraints.
+- **Configurable Portfolio MMD Search & Online Style Tracking.** We examine rollout overfitting in single-policy update-equivalence search and formulate a parameterized family of MMD search variants—spanning single-policy, static risk-averse portfolio, and online Bayesian portfolio aggregation—supported by a dedicated neural exploiter for adversarial testing.
+- **Parity-Verified Client-Side Web Deployment.** We export the actor and belief models to WebGPU-native ONNX and run the full belief-sampled search loop inside a non-blocking browser Web Worker with verified numerical and transition parity.
 
 ---
 
@@ -39,9 +39,9 @@ $$\Gamma = \langle \mathcal{N}, \mathcal{S}, (\mathcal{A}(s))_{s \in \mathcal{S}
 
 where $\mathcal{N} = \{0, 1\}$. Full rule details are specified in [`RULES.md`](RULES.md); key structural constants are:
 
-- **Deck and Card Space:** Exactly $108$ physical cards across $|\mathcal{C}| = 54$ distinct card types: for each color $c \in \{\text{r}, \text{g}, \text{b}, \text{y}\}$, one `0`, two each of `1`–`9`, and two each of `skip`, `reverse`, `draw_2` (100 colored cards), plus four neutral `wild` ($c = 52$) and four `wild_draw_4` ($c = 53$).
-- **Action Space:** $|\mathcal{A}| = 61$ canonical actions: $0\text{--}39$ (colored numbers), $40\text{--}51$ (colored `skip`/`reverse`/`draw_2`), $52\text{--}55$ (`wild` with declared color), $56\text{--}59$ (`wild_draw_4` with declared color), and $60$ (`draw`).
-- **Turn Dynamics and Terminal Payoffs:** Players begin with 7 cards and a number card (`0`–`9`) on the discard pile. Playing `skip` or `reverse` keeps the turn with the acting player; playing `draw_2` or `wild_draw_4` increments the active penalty stack $k_{\text{stk}}$ by $+2$ or $+4$ and passes the turn. Under an active stack ($k_{\text{stk}} > 0$), only same-type draw counters or `draw` (absorbing all $k_{\text{stk}}$ cards) are legal. A player reaching $0$ cards wins immediately ($R_i = +1$, $R_{-i} = -1$). To guarantee finite termination, games hitting $H_{\max} = 200$ plies or two consecutive empty-deck passes resolve by lower hand size (equal card counts yield a draw, $R_0 = R_1 = 0$).
+- **Deck and Card Space:** Exactly $108$ physical cards across $|\mathcal{C}| = 54$ canonical card types: for each color $c \in \{\text{r}, \text{g}, \text{b}, \text{y}\}$, one `0`, two each of `1`–`9`, and two each of `skip`, `reverse`, `draw_2` (100 colored cards), plus four neutral `wild` ($c = 52$) and four `wild_draw_4` ($c = 53$).
+- **Action Space:** $|\mathcal{A}| = 61$ actions: $0\text{--}39$ (colored numbers), $40\text{--}51$ (colored `skip`/`reverse`/`draw_2`), $52\text{--}55$ (`wild` with declared color), $56\text{--}59$ (`wild_draw_4` with declared color), and $60$ (`draw`).
+- **Turn Dynamics and Terminal Payoffs:** Players begin with 7 cards and a number card (`0`–`9`) on the discard pile. Playing `skip` or `reverse` keeps the turn with the acting player; playing `draw_2` or `wild_draw_4` increments the active penalty stack $k_{\text{stk}}$ by $+2$ or $+4$ and passes the turn. Under an active stack ($k_{\text{stk}} > 0$), only same-type draw counters or `draw` (absorbing all $k_{\text{stk}}$ cards) are legal. A player reaching $0$ cards wins immediately ($R_i = +1$, $R_{-i} = -1$). Games reaching $H_{\max} = 200$ plies or two consecutive empty-deck passes terminate and resolve by lower hand size (equal card counts yield a draw, $R_0 = R_1 = 0$).
 
 ### 2.2 Exact $S_4$ Color-Permutation Equivariance
 
@@ -51,7 +51,7 @@ $$M(\sigma \cdot I)_{\sigma_{\mathcal{A}}(a)} = M(I)_a, \qquad \pi^*(\sigma_{\ma
 
 ### 2.3 Finite-Deck Reshuffle Provenance
 
-Let $N^{\text{deck}} \in \mathbb{Z}_{\ge 0}^{54}$ be the 108-card deck multiplicity vector, $h^{(i)} \in \mathbb{Z}_{\ge 0}^{54}$ player $i$'s private hand counts, and $d^{\text{pub}} \in \mathbb{Z}_{\ge 0}^{54}$ the counts currently visible in the discard pile. The exact unseen card multiset shared between the opponent's hand and the draw pile is:
+Let $N^{\text{deck}} \in \mathbb{Z}_{\ge 0}^{54}$ be the 108-card deck multiplicity vector, $h^{(i)} \in \mathbb{Z}_{\ge 0}^{54}$ player $i$'s private hand counts, and $d^{\text{pub}} \in \mathbb{Z}_{\ge 0}^{54}$ the counts currently visible in the discard pile. The unseen card multiset shared between the opponent's hand and the draw pile is:
 
 $$U^{(i)}_c = N^{\text{deck}}_c - h^{(i)}_c - d^{\text{pub}}_c \qquad \forall c \in \{0,\dots,53\}.$$
 
@@ -67,7 +67,7 @@ When $D^{(-i)}_{\text{rec}} = 0$, the opponent has drawn zero cards from the rec
 
 ### 3.1 Observation and Privileged State Tensors
 
-Each decision state from the acting player $i$'s perspective is represented by three imperfect-information tensors (plus one privileged tensor accessible only to the centralized training critic):
+Each decision state from the acting player $i$'s perspective is encoded into three imperfect-information tensors (plus one privileged tensor used solely by the centralized training critic):
 
 | Tensor | Shape & Dtype | Description |
 | :--- | :--- | :--- |
@@ -78,11 +78,11 @@ Each decision state from the acting player $i$'s perspective is represented by t
 
 ### 3.2 Hybrid Actor (`UnoActorNet`) and Centralized Critic (`UnoQCriticNet`)
 
-Because UNO card slots have fixed semantic identities ($54$ canonical types), full self-attention over card tokens incurs unnecessary quadratic cost relative to dense table projections. Both `UnoActorNet` ($2.24\text{M}$ parameters) and `UnoQCriticNet` ($2.19\text{M}$ parameters) share a hybrid backbone (`UnoHybridBackbone`):
+Because UNO card slots have fixed semantic identities ($54$ canonical types), dense table projections avoid the quadratic overhead of full self-attention over card tokens while preserving fast single-batch browser inference. Both `UnoActorNet` ($2.24\text{M}$ parameters) and `UnoQCriticNet` ($2.19\text{M}$ parameters) share `UnoHybridBackbone`:
 
 1. **Dense Card-Table Encoder:** Flattens the normalized card table and concatenates `global_features` ($388$ dims for the actor; $442$ for the critic), projecting via $\text{Linear} \to \text{RMSNorm} \to \text{SiLU}$ into $s_{\text{emb}} \in \mathbb{R}^{256}$.
-2. **Masked Dilated-Conv History Encoder:** Embeds each history event field into $100$ dimensions (`actor_rel`: 16, `action_id`: 48, `color_before`: 12, `stack_before`: 12, `cards_drawn`: 12), projects to $d_{\text{hist}} = 128$, adds learned positional embeddings, and applies three residual 1D convolutions (`kernel_size=3`, dilations $d \in \{1, 2, 4\}$) with `GroupNorm(1, 128)` and `SiLU`. Valid-token masks are re-applied after every residual addition to prevent padding leakage.
-3. **State-Conditioned 4-Query Cross-Attention with Null KV Token:** Projects $s_{\text{emb}}$ into 4 queries ($4$ heads, $d_k = 32$) attending over $49$ key-value tokens: $48$ history states prepended by a single learned null token $z_{\text{null}} \in \mathbb{R}^{128}$ that is always unmasked. The null token guarantees a well-defined softmax denominator on Turn 0 when all 48 history slots are padded, eliminating NaN gradients under `bfloat16` mixed precision. The flattened attention output ($\mathbb{R}^{512}$) is concatenated with $s_{\text{emb}}$ ($\mathbb{R}^{256}$) and masked mean-pooled history ($\mathbb{R}^{128}$).
+2. **Masked Dilated-Conv History Encoder:** Embeds each history event field into $100$ dimensions (`actor_rel`: 16, `action_id`: 48, `color_before`: 12, `stack_before`: 12, `cards_drawn`: 12), projects to $d_{\text{hist}} = 128$, adds learned positional embeddings, and applies three residual 1D convolutions (`kernel_size=3`, dilations $d \in \{1, 2, 4\}$) with `GroupNorm(1, 128)` and `SiLU`. Valid-token masks are re-applied after each residual addition to prevent padding leakage.
+3. **State-Conditioned 4-Query Cross-Attention with Null KV Token:** Projects $s_{\text{emb}}$ into 4 queries ($4$ heads, $d_k = 32$) attending over $49$ key-value tokens: $48$ history states prepended by one learned null token $z_{\text{null}} \in \mathbb{R}^{128}$ that is always unmasked. The null token guarantees a well-defined softmax denominator on Turn 0 when all 48 history slots are padded, preventing NaN gradients under `bfloat16` mixed precision. The flattened attention output ($\mathbb{R}^{512}$) is concatenated with $s_{\text{emb}}$ ($\mathbb{R}^{256}$) and masked mean-pooled history ($\mathbb{R}^{128}$).
 4. **Pre-Norm SwiGLU ResMLP Trunk and Output Heads:** Fuses the $896$-dim representation to $d_{\text{trunk}} = 512$, followed by 4 pre-RMSNorm SwiGLU residual blocks ($d_{\text{ff}} = 200$) and final RMSNorm.
    - `UnoActorNet` emits policy logits $z_\theta(o) \in \mathbb{R}^{61}$ and auxiliary Win/Draw/Loss (WDL) logits $w_\theta(o) \in \mathbb{R}^3$ (via a $512 \to 128 \to 3$ MLP).
    - `UnoQCriticNet` emits bounded action values $Q_\phi(s, \cdot) = \tanh(W_q h) \in [-1, 1]^{61}$.
@@ -95,35 +95,35 @@ $$p_\psi(h^{(-i)} \mid I_i) = \prod_{j=0}^{k-1} p_\psi\!\big(c_j \mid I_i,\, h_{
 
 where $h_{<j} \in \mathbb{Z}_{\ge 0}^{54}$ is the multiset picked so far, $e^{(j)} = E^{(i)} - h_{<j}$ is the remaining eligible pool, and $c_{-1} = 53$ (with a dedicated BOS embedding token $54$).
 
-**Architecture ($2.42\text{M}$ parameters).** The encoder matches the actor's Board-GEMM + Dilated-Conv + 4-Query Cross-Attention pipeline (fused to $z_{\text{enc}} \in \mathbb{R}^{256}$), with $15\%$ stochastic dropout over valid history tokens during training to prevent over-reliance on self-play-specific action patterns. The decoder conditions on the sufficient-statistic vector $[z_{\text{enc}},\, h_{<j}/4,\, e^{(j)}/4,\, \text{Emb}(c_{j-1}),\, (k-j)/20] \in \mathbb{R}^{429}$, passing through 3 pre-RMSNorm SwiGLU residual blocks ($d_{\text{dec}} = 384$, $d_{\text{ff}} = 448$) to emit 54 card logits. At test time, $z_{\text{enc}}$ is computed once per root state and expanded across $K$ parallel world samples.
+**Architecture ($2.42\text{M}$ parameters).** The encoder mirrors the actor's Board-GEMM + Dilated-Conv + 4-Query Cross-Attention pipeline (fused to $z_{\text{enc}} \in \mathbb{R}^{256}$), with $15\%$ stochastic dropout over valid history tokens during training to improve robustness against non-blueprint play. The decoder conditions on the sufficient-statistic vector $[z_{\text{enc}},\, h_{<j}/4,\, e^{(j)}/4,\, \text{Emb}(c_{j-1}),\, (k-j)/20] \in \mathbb{R}^{429}$, passing through 3 pre-RMSNorm SwiGLU residual blocks ($d_{\text{dec}} = 384$, $d_{\text{ff}} = 448$) to emit 54 card logits. At inference time, $z_{\text{enc}}$ is computed once per root state and broadcast across $K$ parallel world samples.
 
-**Zero-Dead-End Canonical Descending Mask.** At autoregressive step $j \in \{0, \dots, k-1\}$, let $m_j = k - j$ be the remaining cards needed. We restrict support to the legal set:
+**Zero-Dead-End Canonical Descending Mask.** At autoregressive step $j \in \{0, \dots, k-1\}$, let $m_j = k - j$ be the remaining cards needed. We restrict support to:
 
 $$\mathcal{L}(e^{(j)}, c_{j-1}, m_j) = \left\{ c \in \{0, \dots, 53\} \;\middle|\; (c \le c_{j-1}) \;\wedge\; (e^{(j)}_c > 0) \;\wedge\; \left(\sum_{u=0}^{c} e^{(j)}_u \ge m_j\right) \right\}.$$
 
 **Proposition 1 (Bijectivity and Zero-Dead-End Guarantee).** *Suppose $E^{(i)} \in \mathbb{Z}_{\ge 0}^{54}$ satisfies $\sum_{u=0}^{53} E^{(i)}_u \ge k$. Then every sequence $(c_0, \dots, c_{k-1})$ sampled sequentially from $\mathcal{L}(e^{(j)}, c_{j-1}, k - j)$ terminates with a valid multiset $h \le E^{(i)}$ of exact size $k$ (zero dead ends), and every valid multiset $h \le E^{(i)}$ of size $k$ corresponds to exactly one legal sequence.*
 
-*Proof.* Uniqueness follows directly from enforcing $c_0 \ge c_1 \ge \dots \ge c_{k-1}$. For non-emptiness, we proceed by induction on $j$. At $j = 0$, $e^{(0)} = E^{(i)}$, $c_{-1} = 53$, and $\sum_{u=0}^{53} e^{(0)}_u \ge k = m_0$. Suppose at step $j$ we hold $\sum_{u=0}^{c_{j-1}} e^{(j)}_u \ge m_j \ge 1$. Let $c^* = \max \{u \le c_{j-1} : e^{(j)}_u > 0\}$; this maximum exists because the cumulative sum is at least $1$, and $\sum_{u=0}^{c^*} e^{(j)}_u = \sum_{u=0}^{c_{j-1}} e^{(j)}_u \ge m_j$, so $c^* \in \mathcal{L}(e^{(j)}, c_{j-1}, m_j) \neq \emptyset$. For any chosen $c_j \in \mathcal{L}$, decrementing $e^{(j+1)} = e^{(j)} - \mathbf{1}_{c_j}$ preserves $e^{(j+1)} \ge 0$ (since $e^{(j)}_{c_j} \ge 1$) and yields:
+*Proof.* Uniqueness follows immediately from enforcing $c_0 \ge c_1 \ge \dots \ge c_{k-1}$. For non-emptiness, we proceed by induction on $j$. At $j = 0$, $e^{(0)} = E^{(i)}$, $c_{-1} = 53$, and $\sum_{u=0}^{53} e^{(0)}_u \ge k = m_0$. Suppose at step $j$ we hold $\sum_{u=0}^{c_{j-1}} e^{(j)}_u \ge m_j \ge 1$. Let $c^* = \max \{u \le c_{j-1} : e^{(j)}_u > 0\}$; this maximum exists because the cumulative sum is at least $1$, and $\sum_{u=0}^{c^*} e^{(j)}_u = \sum_{u=0}^{c_{j-1}} e^{(j)}_u \ge m_j$, so $c^* \in \mathcal{L}(e^{(j)}, c_{j-1}, m_j) \neq \emptyset$. For any chosen $c_j \in \mathcal{L}$, updating $e^{(j+1)} = e^{(j)} - \mathbf{1}_{c_j}$ preserves $e^{(j+1)} \ge 0$ (since $e^{(j)}_{c_j} \ge 1$) and gives:
 
 $$\sum_{u=0}^{c_j} e^{(j+1)}_u = \left(\sum_{u=0}^{c_j} e^{(j)}_u\right) - 1 \ge m_j - 1 = m_{j+1}.$$
 
-Thus the invariant holds for step $j+1$, completing the induction. $\square$
+Thus the invariant holds at step $j + 1$, completing the induction. $\square$
 
-**Analytical Calibration Baseline.** We benchmark belief quality against the exact multivariate hypergeometric prior over $E^{(i)}$:
+**Analytical Calibration Baseline.** We measure belief accuracy against the exact multivariate hypergeometric prior over $E^{(i)}$:
 
 $$\text{NLL}_{\text{HG}}(h \mid E) = \log \binom{\sum_c E_c}{\sum_c h_c} - \sum_{c=0}^{53} \log \binom{E_c}{h_c},$$
 
-which assigns exact probability under uninformative sampling without replacement given all public card counts and reshuffle provenance.
+which assigns exact probability under uniform sampling without replacement conditioned on all public card counts and reshuffle provenance.
 
 ---
 
-## 4. Self-Play Blueprint and Belief Training
+## 4. Training: Blueprint, Belief Network, and Neural Exploiter
 
 ### 4.1 Non-Alternating VRPO Expected SARSA($\lambda$)
 
-Standard Generalized Advantage Estimation (GAE) suffers from irreducible action-sampling variance in stochastic self-play equilibria even when the value critic is exact (Fan & Farina, 2026). Following Variance-Reduced Policy Optimization (VRPO), we train a centralized action-value critic $Q_\phi(s_t, a_t)$ with privileged opponent hand observations and compute expected state values $V_{\text{exp}}(s_t) = \sum_{a} \pi_\theta(a \mid o_t)\, Q_\phi(s_t, a)$ to average out action-sampling noise.
+Standard Generalized Advantage Estimation (GAE) suffers from action-sampling variance in stochastic self-play equilibria even under an exact critic (Fan & Farina, 2026). Following Variance-Reduced Policy Optimization (VRPO), we train a centralized action-value critic $Q_\phi(s_t, a_t)$ with privileged opponent hand observations and compute expected values $V_{\text{exp}}(s_t) = \sum_{a} \pi_\theta(a \mid o_t)\, Q_\phi(s_t, a)$ to average out action-sampling noise.
 
-Because UNO allows consecutive moves by the same player (`Skip`/`Reverse`), we generalize the two-player zero-sum backward trace using the turn-continuity sign $\sigma_t = 2 \cdot \mathbb{I}(p_{t+1} = p_t) - 1 \in \{+1, -1\}$:
+To handle consecutive turns (`Skip`/`Reverse`), we generalize the two-player zero-sum backward trace via the turn-continuity sign $\sigma_t = 2 \cdot \mathbb{I}(p_{t+1} = p_t) - 1 \in \{+1, -1\}$:
 
 $$\delta_t = r_t + (1 - d_t)\,\sigma_t\, V_{\text{exp}}(s_{t+1}) - Q_\phi(s_t, a_t),$$
 
@@ -131,77 +131,62 @@ $$e_t = \delta_t + (1 - d_t)\,\lambda\,\sigma_t\, e_{t+1}, \qquad Q^{\text{targe
 
 $$\hat{A}_t = Q^{\text{target}}(s_t, a_t) - V_{\text{exp}}(s_t),$$
 
-with $\lambda = 0.95$, zero discounting ($\gamma_{\text{RL}} = 1$ over finite horizon $H_{\max} = 200$), and terminal flag $d_t \in \{0, 1\}$. Advantages are standardized strictly across choice states ($|\mathcal{A}_{\text{legal}}(s_t)| > 1$). The critic is updated via Smooth L1 loss against $Q^{\text{target}}(s_t, a_t)$.
+with $\lambda = 0.95$, zero discounting ($\gamma_{\text{RL}} = 1$ over finite horizon $H_{\max} = 200$), and terminal flag $d_t \in \{0, 1\}$. Advantages are standardized strictly over choice states ($|\mathcal{A}_{\text{legal}}(s_t)| > 1$). The critic is trained with Smooth L1 loss against $Q^{\text{target}}(s_t, a_t)$.
 
-### 4.2 Two-Stage Magnet Regularization (Dual-Anchor EMAgnet)
+### 4.2 Two-Stage EMAgnet Regularization
 
-Unregularized self-play PPO can cycle or collapse onto exploitable deterministic policies. To stabilize convergence toward an approximate equilibrium while allowing dominated actions (e.g., gratuitous voluntary draws) to decay, we employ a two-stage reverse-KL regularization objective over choice states:
+To stabilize self-play convergence while allowing dominated actions to decay, we optimize a composite actor objective over choice states:
 
 $$\mathcal{L}_{\text{actor}}(\theta) = \mathcal{L}_{\text{PPO}}(\theta) + \alpha_{\text{mag}}\, D_{\text{KL}}\!\big(\pi_\theta \,\|\, \pi_{\text{mag}}\big) + \alpha_{\text{floor}}\, D_{\text{KL}}\!\big(\pi_\theta \,\|\, U\big) + \beta_{\text{step}}\, D_{\text{KL}}\!\big(\pi_\theta \,\|\, \pi_{\text{old}}\big) + 0.25\, \mathcal{L}_{\text{WDL}}(\theta),$$
 
-where $\mathcal{L}_{\text{PPO}}$ uses clipping $\epsilon = 0.2$, $\beta_{\text{step}} = 0.02$ provides trust-region damping across PPO epochs, $U$ is the uniform distribution over legal actions, and $\mathcal{L}_{\text{WDL}}$ is cross-entropy against backward-propagated terminal/bootstrapped Win-Draw-Loss targets (reversing Win/Loss channels whenever $\sigma_t = -1$).
+with PPO clip $\epsilon = 0.2$, step-KL damping $\beta_{\text{step}} = 0.02$, uniform legal distribution $U$, and auxiliary WDL cross-entropy $\mathcal{L}_{\text{WDL}}$ (propagating terminal/bootstrapped WDL targets backward and swapping Win/Loss channels whenever $\sigma_t = -1$).
 
-- **Stage 1 ($0\text{M} \to 30\text{M}$ steps):** Uniform legal magnet ($\pi_{\text{mag}} = U$), annealing $\alpha_{\text{mag}}: 0.10 \to 0.015$ linearly with $\alpha_{\text{floor}} = 0$.
-- **Stage 2 ($30\text{M} \to 100\text{M}$ steps):** Parameter-space EMAgnet (Maidment et al., 2026). At $30\text{M}$ steps, $\theta_{\text{ema}}$ is initialized from $\theta$ and updated after each rollout iteration via $\theta_{\text{ema}} \leftarrow \rho \theta_{\text{ema}} + (1 - \rho)\theta$ ($\rho = 0.985$). We set $\pi_{\text{mag}} = \pi_{\theta_{\text{ema}}}$ with $\alpha_{\text{mag}}: 0.04 \to 0.01$, paired with a small uniform dual-anchor floor $\alpha_{\text{floor}}: 0.006 \to 0.002$ to prevent late-stage entropy collapse.
+- **Stage 1 ($0\text{M} \to 30\text{M}$ steps):** Uniform legal magnet ($\pi_{\text{mag}} = U$), linearly annealing $\alpha_{\text{mag}}: 0.10 \to 0.015$ with $\alpha_{\text{floor}} = 0$.
+- **Stage 2 ($30\text{M} \to 100\text{M}$ steps):** Parameter-space EMAgnet (Maidment et al., 2026). At $30\text{M}$ steps, $\theta_{\text{ema}}$ is initialized from $\theta$ and updated each rollout iteration via $\theta_{\text{ema}} \leftarrow \rho \theta_{\text{ema}} + (1 - \rho)\theta$ ($\rho = 0.985$). We set $\pi_{\text{mag}} = \pi_{\theta_{\text{ema}}}$ with $\alpha_{\text{mag}}: 0.04 \to 0.01$ and a small uniform KL floor $\alpha_{\text{floor}}: 0.006 \to 0.002$ to prevent late-stage entropy collapse.
 
 ### 4.3 Exact On-Policy $S_4$ Symmetry Augmentation
 
-Applying random $S_4$ permutations post-hoc inside PPO minibatches breaks on-policy importance ratios unless the rollout policy itself is equivariant. Instead, at every rollout step $t$ and environment $b$, we sample $\sigma_{t,b} \sim \operatorname{Unif}(S_4)$, transform the observation to $\tilde{o}_{t,b} = \sigma_{t,b} \cdot o_{t,b}$, sample $\tilde{a}_{t,b} \sim \pi_{\theta_{\text{old}}}(\cdot \mid \tilde{o}_{t,b})$, store $(\tilde{o}_{t,b}, \tilde{a}_{t,b}, \log \pi_{\theta_{\text{old}}}(\cdot \mid \tilde{o}_{t,b}))$ directly in the on-policy buffer, and execute the inverse-mapped action $\sigma_{t,b}^{-1}(\tilde{a}_{t,b})$ in the environment. This preserves exact initial importance ratio $r_t = 1$ and $D_{\text{KL}}(\pi_\theta \,\|\, \pi_{\text{old}}) = 0$ at the start of each PPO update while exposing all networks to all $24$ color permutations.
+At every rollout step $t$ and environment $b$, we sample $\sigma_{t,b} \sim \operatorname{Unif}(S_4)$, transform the state to $\tilde{o}_{t,b} = \sigma_{t,b} \cdot o_{t,b}$, sample $\tilde{a}_{t,b} \sim \pi_{\theta_{\text{old}}}(\cdot \mid \tilde{o}_{t,b})$, store $(\tilde{o}_{t,b}, \tilde{a}_{t,b}, \log \pi_{\theta_{\text{old}}}(\cdot \mid \tilde{o}_{t,b}))$ directly in the on-policy buffer, and execute the inverse-mapped action $\sigma_{t,b}^{-1}(\tilde{a}_{t,b})$ in the environment. This guarantees exact initial importance ratio $r_t = 1$ and $D_{\text{KL}}(\pi_\theta \,\|\, \pi_{\text{old}}) = 0$ before each PPO update while exposing both networks to all $24$ color permutations.
 
-### 4.4 Streaming Diverse-Mixture Belief Training
+### 4.4 Streaming Belief Training and Neural Exploiter
 
-Training a belief model purely on self-play trajectories causes severe miscalibration when facing heuristic or human opponents (who rarely draw voluntarily). We train `UnoBeliefNet` over $20\text{M}$ positions from a streaming circular buffer (capacity $32{,}768$) populated by $256$ parallel environments running a fixed opponent mixture: $50\%$ Blueprint vs. Blueprint, $20\%$ Blueprint vs. high-temperature ($T = 1.5$) or historical-snapshot Blueprint, $20\%$ Blueprint vs. `ExpertHeuristicBot`, and $10\%$ Blueprint vs. `GreedyBot` / `RandomBot`. Crucially, $S_4$ color permutations are applied *before* unpacking ground-truth opponent hands into canonical descending order so that target sequences always satisfy the descending mask constraint.
+- **Diverse-Mixture Belief Training (`train_belief.py`):** To avoid overfitting to pure self-play habits, `UnoBeliefNet` trains over $20\text{M}$ positions from a streaming circular buffer (capacity $32{,}768$) generated across $256$ parallel environments: $50\%$ Blueprint vs. Blueprint, $20\%$ Blueprint vs. high-temperature ($T = 1.5$) or snapshot Blueprint, $20\%$ Blueprint vs. `ExpertHeuristicBot`, and $10\%$ Blueprint vs. `GreedyBot`/`RandomBot`. $S_4$ color permutations are applied *prior* to descending multiset unpacking so ground-truth targets always satisfy the canonical mask.
+- **VRPO Neural Exploiter (`train_exploiter.py`):** To probe empirical exploitability and create an adversarial benchmark opponent, we train a dedicated exploiter against the frozen 100M Blueprint with balanced 50/50 seating (256 envs Seat 0, 256 envs Seat 1), warm-started from the target checkpoint (`--init-from-target`). The centralized critic computes VRPO Expected SARSA($\lambda$) targets by routing exploiter turns to $\pi_{\text{exp}}$ and target turns to the frozen $\pi_{\text{bp}}$, while PPO policy updates apply strictly to exploiter choice states with step-KL damping ($\beta_{\text{step}} = 0.02$) and a small entropy floor ($\alpha_{\text{unif}} = 0.001$).
 
 ---
 
-## 5. Test-Time Search Under Opponent-Model Mismatch
+## 5. Test-Time Search Framework
 
-### 5.1 Rollout Overfitting in Single-Policy Update-Equivalence Search
+### 5.1 Magnetic Mirror Descent (MMD) Search Over Paired Worlds
 
-Update-equivalence search in Ataraxos (Sokota et al., 2026) samples $K$ hidden worlds from the belief model, evaluates each candidate root action via blueprint rollouts, and computes a local policy improvement via Magnetic Mirror Descent (MMD; Sokota et al., 2023). In preliminary experiments, pure blueprint rollouts improved head-to-head play against the Blueprint itself ($52.0\%$), but degraded performance against `ExpertHeuristicBot` and adversarial exploiters. Because the 100M-step Blueprint voluntarily draws $12.45\%$ of the time to hoard Wilds and stack counters, single-policy rollouts systematically assumed opponents would behave similarly—overvaluing passive lines that fail against aggressive card-shedding opponents.
+At test time, update-equivalence search (Sokota et al., 2026) refines the blueprint policy $\pi_{\text{bp}}$ locally at the root using simulated rollouts over belief-sampled hidden states. At a decision state with $|\mathcal{A}_{\text{legal}}| \ge 2$ legal actions:
 
-### 5.2 Three-Style Portfolio Rollouts and Entropic Soft-Minimax MMD
+1. **Belief Sampling & CRN Pairing:** Sample $K_{\text{eff}} = \min\!\big(K,\, 256,\, \max(32, \lfloor W_{\max}/|\mathcal{A}_{\text{legal}}|\rfloor)\big)$ opponent hands from `UnoBeliefNet` (with temperature $T_b$ and uniform hypergeometric mixture floor $u_{\text{mix}}$). Construct $K_{\text{eff}}$ complete worlds (opponent hand + shuffled draw pile + per-world RNG stream) and pair them identically across all candidate root actions (Common Random Numbers; CRN) to reduce comparative variance.
+2. **Depth-Limited Rollouts:** Step each candidate root action and roll out up to depth $D$, evaluating non-terminal depth-$D$ leaves via the actor's WDL head $V(s) = P(\text{Win}) - P(\text{Loss})$ (or centralized critic expectation when available).
+3. **Floored Prior & Variance-Weighted Shrinkage:** Mix the blueprint with uniform legal probability, $\tilde{\pi}_{\text{bp}}(a) = (1 - \epsilon_{\text{floor}})\pi_{\text{bp}}(a) + \epsilon_{\text{floor}} U(a)$ ($\epsilon_{\text{floor}} = 0.03$), so near-deterministic priors cannot permanently suppress genuine tactical refutations. Given aggregated action returns $Q_{\text{agg}}(a)$, define root advantages $\hat{A}(a) = Q_{\text{agg}}(a) - \sum_{a'} \tilde{\pi}_{\text{bp}}(a') Q_{\text{agg}}(a')$ and paired world standard error $\widehat{\text{SE}}(a)$, and shrink noisy estimates via:
+$$\tilde{A}(a) = \frac{\hat{A}(a)^2}{\hat{A}(a)^2 + c_{\text{eb}}\, \widehat{\text{SE}}^2(a) + 10^{-8}}\, \hat{A}(a), \qquad c_{\text{eb}} = 1.0.$$
+4. **Closed-Form MMD Update:** Execute one negative-entropy Magnetic Mirror Descent step (Sokota et al., 2023) with step size $\eta$ and uniform magnet weight $\tau$:
+$$\pi_{\text{search}}(a) \propto \left[\tilde{\pi}_{\text{bp}}(a) \cdot U(a)^{\eta \tau} \cdot \exp\!\big(\eta \tilde{A}(a)\big)\right]^{\frac{1}{1 + \eta \tau}}.$$
 
-To hedge against opponent-model mismatch without training separate opponent policies, we partition the $K_{\text{eff}} = \min\!\big(K,\, 256,\, \max(32, \lfloor W_{\max}/|\mathcal{A}_{\text{legal}}|\rfloor)\big)$ belief-sampled worlds across three opponent rollout styles $m \in \{0, 1, 2\}$ with style weights $w = (w_0, w_1, w_2)$:
+### 5.2 Three-Style Portfolio Rollouts and Aggregation Modes
 
-- **Style 0 (Blueprint Equilibrium):** Greedy argmax of $\pi_{\text{bp}}$ (preserves voluntary Wild/stack hoarding).
+Single-policy rollouts assume the opponent plays like the Blueprint (including voluntary Wild/stack hoarding on $12.45\%$ of turns). Against non-equilibrium opponents who dump cards aggressively, this creates rollout overfitting. To allow systematic comparison across opponent-modeling assumptions, our search engine parameterizes rollouts over a **three-style opponent portfolio** $m \in \{0, 1, 2\}$ (derived at zero extra model cost from `UnoActorNet`):
+
+- **Style 0 (Blueprint):** Greedy argmax of $\pi_{\text{bp}}$.
 - **Style 1 (Aggressive No-Voluntary-Draw):** Masks `draw` ($a = 60$) whenever any card ($0\text{--}59$) is legal, taking the argmax of $\pi_{\text{bp}}$ over playable cards.
 - **Style 2 (Unpredictable Stochastic):** Samples from $\operatorname{softmax}(z_{\text{bp}} / 2.0)$ over legal actions.
 
-All candidate root actions $a \in \mathcal{A}_{\text{legal}}$ are evaluated on the *same* $K_{\text{eff}}$ opponent hands, draw-pile shuffles, and per-world RNG streams (Common Random Numbers; CRN) via batched rollouts up to depth $D$, with non-terminal leaves evaluated by the actor's WDL head $V(s) = P(\text{Win}) - P(\text{Loss})$ (or centralized critic expectation when available).
+Let $\bar{Q}(a, m) = \frac{1}{|W_m|}\sum_{k \in W_m} R_{a,k}$ denote the mean return of action $a$ under style $m$. Given style weights $w = (w_0, w_1, w_2)$ and risk-aversion parameter $\gamma \ge 0$, we aggregate across styles via the entropic risk measure:
 
-Let $R_{a,k} \in [-1, 1]$ denote the root-player return for action $a$ in world $k$, and let $\bar{Q}(a, m) = \frac{1}{|W_m|}\sum_{k \in W_m} R_{a,k}$ be the empirical mean under style $m$. We aggregate across styles via the entropic risk measure (soft-minimax) with risk aversion $\gamma \ge 0$:
-
-$$Q_{\text{rob}}(a) = \begin{cases} -\dfrac{1}{\gamma} \log \displaystyle\sum_{m=0}^{2} w_m \exp\!\big(-\gamma\, \bar{Q}(a, m)\big), & \gamma > 0, \\[10pt] \displaystyle\sum_{m=0}^{2} w_m \bar{Q}(a, m), & \gamma = 0. \end{cases}$$
-
-For $\gamma > 0$, $Q_{\text{rob}}(a)$ smoothly interpolates between expected value ($\gamma \to 0$) and worst-case minimax ($\gamma \to \infty$), penalizing brittle moves that score high against Style 0 but collapse against Style 1 or 2.
-
-**Floored Blueprint Prior and Empirical-Bayes Shrinkage.** Because mature blueprints frequently place $> 99\%$ probability mass on a single move, a pure multiplicative prior can suppress genuine tactical refutations; conversely, small Monte Carlo estimation noise should not flip confident blueprint decisions. We address both effects jointly:
-
-1. **Prior Floor:** Mix the blueprint with uniform legal probability, $\tilde{\pi}_{\text{bp}}(a) = (1 - \epsilon_{\text{floor}})\pi_{\text{bp}}(a) + \epsilon_{\text{floor}} U(a)$ ($\epsilon_{\text{floor}} = 0.03$), preventing lockout without distorting mixed turns.
-2. **Paired Empirical-Bayes Shrinkage:** Define the robust advantage $\hat{A}(a) = Q_{\text{rob}}(a) - \sum_{a'} \tilde{\pi}_{\text{bp}}(a') Q_{\text{rob}}(a')$ and paired world advantages $A_{a,k} = R_{a,k} - \sum_{a'} \tilde{\pi}_{\text{bp}}(a') R_{a',k}$. Using the stratified variance proxy $\widehat{\text{SE}}^2(a) = \sum_{m=0}^2 w_m^2 \frac{\operatorname{Var}_{k \in W_m}(A_{a,k})}{|W_m|}$, we apply James-Stein-style shrinkage:
-$$\tilde{A}(a) = \frac{\hat{A}(a)^2}{\hat{A}(a)^2 + c_{\text{eb}}\, \widehat{\text{SE}}^2(a) + 10^{-8}}\, \hat{A}(a), \qquad c_{\text{eb}} = 1.0.$$
-3. **Closed-Form MMD Update:** Finally, we execute one negative-entropy Magnetic Mirror Descent step with step size $\eta$ and uniform magnet weight $\tau$:
-$$\pi_{\text{search}}(a) \propto \left[\tilde{\pi}_{\text{bp}}(a) \cdot U(a)^{\eta \tau} \cdot \exp\!\big(\eta \tilde{A}(a)\big)\right]^{\frac{1}{1 + \eta \tau}}.$$
+$$Q_{\text{agg}}(a) = \begin{cases} -\dfrac{1}{\gamma} \log \displaystyle\sum_{m=0}^{2} w_m \exp\!\big(-\gamma\, \bar{Q}(a, m)\big), & \gamma > 0 \quad (\text{soft-minimax}), \\[10pt] \displaystyle\sum_{m=0}^{2} w_m \bar{Q}(a, m), & \gamma = 0 \quad (\text{expected value}). \end{cases}$$
 
 ### 5.3 Tournament-Fair Online Bayesian Opponent Tracking
 
-When adaptive tracking is enabled, an `OnlineOpponentTracker` updates the style posterior $w^{(t)}$ strictly from public action history without peeking at hidden cards. During ply-1 rollouts of the agent's previous turn, we cache the marginalized opponent action distribution $\bar{P}^{(m)}(a_{\text{opp}})$ under each style $m \in \{0, 1, 2\}$ for the chosen root action (at zero extra neural forward passes). Upon observing the opponent's actual public action $a^*_{\text{opp}}$, we verify that the opponent acted exactly once (skipping updates on self extra-turns and flushing stale caches if the opponent chained `Skip`/`Reverse`), compute clipped likelihoods $L_m = \max(\bar{P}^{(m)}(a^*_{\text{opp}}), 0.01)$, and apply a prior-regularized Bayes update:
+When adaptive tracking is enabled (`use_adaptive_bayes=True`), `OnlineOpponentTracker` updates style weights $w^{(t)}$ strictly from public action history. During ply-1 rollouts of the agent's previous turn, the search caches the marginalized opponent action distribution $\bar{P}^{(m)}(a_{\text{opp}})$ under each style for the chosen action (zero extra neural forward passes). After observing the opponent's single public move $a^*_{\text{opp}}$ (skipping updates on self extra-turns and flushing caches if the opponent chained `Skip`/`Reverse`), it computes clipped likelihoods $L_m = \max(\bar{P}^{(m)}(a^*_{\text{opp}}), 0.01)$ and applies a prior-regularized Bayes update:
 
 $$w^{(t)}_m \propto \big(0.85\, w^{(t-1)}_m + 0.15\, w^{\text{prior}}_m\big)\, L_m,$$
 
-followed by a $0.12$ minimum floor per style and renormalization to guard against adversarial baiting. Simultaneously, an exponential moving average of Blueprint surprisal, $S_t = 0.65\, S_{t-1} + 0.35\,(-\log L_0)$, dynamically tempers the belief sampler ($T_b \in [1.0, 1.6]$, $u_{\text{mix}} \in [0.03, 0.25]$) when opponent behavior diverges from the blueprint distribution. Across consecutive rounds in interactive play, the tracker optionally retains a decayed posterior ($0.65\, w + 0.35\, w^{\text{prior}}$).
-
-### 5.4 Tier-2 Low-Card Endgame Subgame Solving (Tabular PDCFR+)
-
-In low-card endgames ($\|h^{(i)}\| \le 3$ and $\|h^{(-i)}\| \le 3$, $|\mathcal{A}_{\text{legal}}| \ge 2$), exact tactical sequencing dominates. Our optional Hybrid mode invokes a depth-limited 3-ply tabular subgame solver using **Predictive Discounted CFR+** (PDCFR+; Xu et al., 2024):
-
-1. Sample $K$ belief hands and deduplicate to the top $M \le 16$ highest-posterior opponent hands with normalized weights $\{w_m\}_{m=1}^M$.
-2. Expand a 3-ply extensive-form subgame resolving extra turns and draw stacks; evaluate all non-terminal depth-3 leaves in a single batched neural forward pass.
-3. Run $T = 150$ iterations of tabular PDCFR+ ($\alpha = 2.0$, $\beta = 0.5$, $\gamma = 2.0$):
-   $$\sigma^t(I, a) \propto \big[R^{t-1}(I, a) + r^{t-1}(I, a)\big]_+, \qquad R^t(I, a) = \big[d_t(R^{t-1}) R^{t-1}(I, a) + r^t(I, a)\big]_+,$$
-   with $d_t(R) = \frac{t^\alpha}{t^\alpha + 1}$ for $R > 0$ (and $\beta$ otherwise), and quadratic strategy averaging $\bar{\sigma}^t = \left(\frac{t}{t+1}\right)^\gamma \bar{\sigma}^{t-1} + \sigma^t$.
-4. Anchor the resulting root average strategy to the blueprint: $\pi_{\text{hybrid}} = 0.90\, \bar{\sigma}_{\text{root}} + 0.10\, \pi_{\text{bp}}$.
+with a $0.12$ floor per style to prevent adversarial baiting. An EMA of Blueprint surprisal, $S_t = 0.65\, S_{t-1} + 0.35\,(-\log L_0)$, dynamically tempers belief sampling ($T_b \in [1.0, 1.6]$, $u_{\text{mix}} \in [0.03, 0.25]$) when opponent play diverges from the Blueprint. Across multi-round interactive sessions, a soft posterior carryover ($0.65\, w + 0.35\, w^{\text{prior}}$) is optionally preserved between hands.
 
 ---
 
@@ -209,13 +194,13 @@ In low-card endgames ($\|h^{(i)}\| \le 3$ and $\|h^{(-i)}\| \le 3$, $|\mathcal{A
 
 ### 6.1 Evaluation Protocol and Baselines
 
-Card deals introduce high variance in single UNO games. All strength evaluations therefore use **mirrored duplicate decks**: each shuffled 108-card deck seed is played twice with seats swapped, canceling first-order deal asymmetry. Draws count as $0.5$ wins. We report approximate two-sided $95\%$ confidence intervals via the conservative unpaired binomial bound $\pm 1.96\sqrt{\hat{p}(1-\hat{p})/N}$ (paired duplicate deals generally tighten true variance relative to this upper bound).
+Because deal variance is large in individual UNO games, all strength evaluations use **mirrored duplicate decks**: each shuffled 108-card deal is played twice with swapped seats, canceling first-order deal luck. Draws count as $0.5$ wins. We report conservative two-sided $95\%$ confidence intervals via the unpaired binomial bound $\pm 1.96\sqrt{\hat{p}(1-\hat{p})/N}$ (paired duplicate deals typically have tighter true standard error, which we log directly via deck-pair variance in `scripts/eval_tournament.py`).
 
-We evaluate against four opponents:
-- **`RandomBot`:** Uniformly random legal action.
-- **`GreedyBot`:** Never voluntarily draws; prioritizes non-wild cards over wilds.
-- **`ExpertHeuristicBot`:** Hand-crafted 1v1 baseline implementing same-type stack countering into its most abundant color, `Skip`/`Reverse` tempo chaining, urgent `+4` punishment when the opponent holds $\le 2$ cards, and abundant-color card shedding with zero voluntary draws.
-- **15M-Step Neural Exploiter (`runs/exploiter_20m/best.pt`):** Dedicated best-response agent warm-started from the frozen 100M Blueprint and trained via VRPO-PPO strictly on exploiter turns for $15\text{M}$ steps against the frozen Blueprint.
+Baselines:
+- **`RandomBot`:** Uniform random legal action.
+- **`GreedyBot`:** Never draws voluntarily; prefers non-wilds over wilds.
+- **`ExpertHeuristicBot`:** Hand-crafted 1v1 heuristic with same-type stack countering into its most abundant color, `Skip`/`Reverse` chaining, urgent `+4` punishment at $\le 2$ opponent cards, and zero voluntary draws.
+- **15M-Step Neural Exploiter (`runs/exploiter_20m/best.pt`):** VRPO-PPO adversary warm-started from and trained against the frozen 100M Blueprint.
 
 ### 6.2 Blueprint Playing Strength and Emergent Strategy
 
@@ -228,66 +213,64 @@ Table 1 reports zero-search performance of the 100M-step Blueprint ($\approx 2.4
 | `GreedyBot` | 250 (500) | **72.3%** | $\pm 3.9\%$ |
 | `ExpertHeuristicBot` | 250 (500) | **64.5%** | $\pm 4.2\%$ |
 
-**Emergent Wild-Hoarding Diagnostic.** Running `scripts/diagnose_policy.py` across 500 games ($15{,}850$ Blueprint decision turns; 250 self-play + 250 vs. `ExpertHeuristicBot`) reveals structured, unshaped strategic behavior:
-- The Blueprint executes a voluntary draw (choosing `draw` while holding $\ge 1$ playable card at `stack == 0`) on **$12.45\%$** of turns.
-- Conditioned on voluntary draws, **$89.5\%$** occur when *only* `Wild` or `Wild +4` is playable, **$4.4\%$** occur when *only* `+2` (or `+2`/Wild) is playable, and only **$6.1\%$** occur when standard colored cards (`0`–`9`, `Skip`, `Reverse`) are playable. Thus **$93.9\%$** of voluntary draws function as deliberate endgame resource preservation.
+**Emergent Voluntary Drawing.** Across 500 diagnostic games ($15{,}850$ Blueprint turns; 250 self-play + 250 vs. `ExpertHeuristicBot`), the Blueprint voluntarily draws at `stack == 0` while holding playable cards on **$12.45\%$** of turns:
+- **$89.5\%$** occur when *only* `Wild` or `Wild +4` is playable;
+- **$4.4\%$** occur when *only* `+2` (or `+2`/Wild) is playable;
+- **$6.1\%$** occur when standard colored cards (`0`–`9`, `Skip`, `Reverse`) are playable.
+
+Thus **$93.9\%$** of voluntary draws emerge purely as endgame Wild/counter hoarding without reward shaping.
 
 ### 6.3 Belief Calibration and Provenance Verification
 
-Evaluated across $50{,}048$ game positions (spanning hundreds of discard reshuffles), `compute_eligible` exhibited **$0$ provenance violations** ($100\%$ satisfaction of $0 \le h^{(-i)} \le E^{(i)}$). After 20M training positions, `UnoBeliefNet` achieves a log-likelihood improvement of **$+1.47$ nats/hand** (train) and **$+1.19$ nats/hand** (validation) over the exact analytical multivariate hypergeometric prior ($\exp(1.19) \approx 3.29\times$ higher geometric mean likelihood assigned to the true hidden hand).
+Across $50{,}048$ game positions (including hundreds of discard reshuffles), `compute_eligible` had **$0$ provenance violations** ($100\%$ satisfaction of $0 \le h^{(-i)} \le E^{(i)}$). After 20M training positions, `UnoBeliefNet` achieves **$+1.47$ nats/hand** (train) and **$+1.19$ nats/hand** (validation) log-likelihood gain over the exact multivariate hypergeometric prior ($\exp(1.19) \approx 3.29\times$ higher geometric mean likelihood on the true hidden hand).
 
-### 6.4 Controlled 2,400-Game Search Ablation
+### 6.4 Preliminary Search Comparison (1,800 Mirrored Games)
 
-We conducted a 4-way controlled ablation (`scripts/eval_tournament.py`) across **100 common random duplicate decks** ($200$ mirrored games per opponent cell; $600$ games per configuration; $2{,}400$ total games) using identical deck seeds across all contenders. Search configurations used $W_{\max} = 512$, $D = 14$, $\eta = 8.0$, $\tau = 0.002$, $\epsilon_{\text{floor}} = 0.03$, $c_{\text{eb}} = 1.0$, $\gamma = 4.0$, and deterministic argmax action selection.
+Table 2 compares pure Blueprint against two portfolio MMD search settings on **100 common random duplicate decks** ($200$ mirrored games per opponent cell; $600$ games per configuration) using $W_{\max} = 512$, $D = 14$, $\eta = 8.0$, $\tau = 0.002$, $\epsilon_{\text{floor}} = 0.03$, $c_{\text{eb}} = 1.0$, $\gamma = 4.0$, and deterministic argmax action selection.
 
 | Agent Configuration | vs. 100M Blueprint (200g) | vs. ExpertBot (200g) | vs. 15M Exploiter (200g) | 3-Axis Avg (600g) | $\Delta$ vs. BP |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **A.** Pure 100M Blueprint | 50.0% *(100–100)* | 61.0% *(122–78)* | 55.0% *(110–90)* | 55.3% *(332–268)* | — |
-| **B.** Static Risk-Averse Portfolio *(Tier-1)* | **53.0%** *(106–94)* | **66.0%** *(132–68)* | 56.0% *(112–88)* | **58.3%** *(350–250)* | **+3.0 pp** |
-| **C.** Adaptive Bayesian Portfolio *(Tier-1)* | **53.0%** *(106–94)* | 65.5% *(131–69)* | 55.0% *(110–90)* | 57.8% *(347–253)* | +2.5 pp |
-| **D.** Adaptive Bayesian Hybrid *(+ PDCFR+)* | 50.0% *(100–100)* | 64.5% *(129–71)* | **57.0%** *(114–86)* | 57.2% *(343–257)* | +1.9 pp |
+| Pure 100M Blueprint | 50.0% *(100–100)* | 61.0% *(122–78)* | 55.0% *(110–90)* | 55.3% *(332–268)* | — |
+| Static Risk-Averse Portfolio ($\gamma=4, \eta=8$) | **53.0%** *(106–94)* | **66.0%** *(132–68)* | **56.0%** *(112–88)* | **58.3%** *(350–250)* | **+3.0 pp** |
+| Adaptive Bayesian Portfolio ($\gamma=4, \eta=8$) | **53.0%** *(106–94)* | 65.5% *(131–69)* | 55.0% *(110–90)* | 57.8% *(347–253)* | +2.5 pp |
 
-*Ablation B uses static weights $w = (0.45, 0.35, 0.20)$, $u_{\text{mix}} = 0.12$, and $T_b = 1.15$. Ablations C and D dynamically adapt $w$, $u_{\text{mix}} \in [0.03, 0.25]$, and $T_b \in [1.0, 1.6]$ via `OnlineOpponentTracker`.*
+*Static uses fixed $w = (0.45, 0.35, 0.20)$, $u_{\text{mix}} = 0.12$, $T_b = 1.15$. Adaptive updates $w$, $u_{\text{mix}} \in [0.03, 0.25]$, and $T_b \in [1.0, 1.6]$ online.*
 
-**Statistical and Methodological Analysis:**
-1. **Consistent Lift Over Blueprint, Modest Separation Among Portfolio Variants:** All three portfolio search configurations outperform the pure Blueprint on the 3-axis average ($+1.9$ to $+3.0\text{ pp}$), with the largest gains against the OOD `ExpertHeuristicBot` ($+3.5$ to $+5.0\text{ pp}$). However, given $N = 200$ games per cell (unpaired $\text{SE} \approx 3.4\%$ per cell; $\approx 2.0\%$ over 600 games), the $0.5\text{--}1.1\text{ pp}$ differences *among* Ablations B, C, and D fall within finite-sample noise and should not be over-interpreted as a strict ordering.
-2. **Exploiter Evaluation Nuance:** Against the 15M-step Exploiter, even the frozen Blueprint scored $55.0\%$ ($110\text{–}90$). Two factors account for this: (i) the 100M Blueprint exhibits low empirical exploitability under a 15M-step PPO best-response budget, and (ii) `eval_tournament.py` evaluates agents with deterministic argmax (`deterministic=True`), whereas the exploiter was trained under stochastic sampling (`temperature=1.0`), which can degrade mixed-strategy responses. Notably, Hybrid PDCFR+ achieved the highest point estimate against the Exploiter ($57.0\%$), consistent with tighter endgame equilibrium defense.
-3. **Production Deployment Parameterization:** While Ablation B ($\gamma = 4.0, \eta = 8.0$) achieved the highest 600-game point estimate in the static ablation matrix, subsequent interactive deployment (`web/js/risk-averse-search.js` and `scripts/serve.py`'s `auto` profile) pairs cross-round persistent Bayesian style tracking (`carryover = 0.65`) with expected-value aggregation ($\gamma = 0.0$, $\eta = 24.0$, adaptive $u_{\text{mix}} \in [0.03, 0.25]$), while retaining Ablation B as an explicit server mode (`risk_averse` / `static`).
+**Analysis & Ongoing Benchmarking Priorities:**
+1. **Statistical Uncertainty:** At $N = 200$ games per cell (unpaired $\text{SE} \approx 3.4\%$ per cell; $\approx 2.0\%$ over 600 games), both portfolio variants show a consistent lift over the pure Blueprint—particularly against the OOD `ExpertHeuristicBot` ($+4.5$ to $+5.0\text{ pp}$)—while the $0.5\text{ pp}$ difference between static and adaptive portfolio weights falls well inside finite-sample noise.
+2. **Exploiter Evaluation Nuance:** The frozen Blueprint beat the 15M Exploiter $55.0\%$ ($110\text{–}90$) in this benchmark. Alongside low empirical exploitability at 15M steps, this reflects an evaluation mismatch: `train_exploiter.py` trains the exploiter under stochastic sampling (`temperature=1.0`), whereas the tournament evaluated it with greedy argmax (`deterministic=True`). Future sweeps evaluate the exploiter stochastically at its training temperature (`--exploiter-stochastic`).
+3. **Browser vs. Benchmark Default:** The live browser deployment (`web/js/risk-averse-search.js`) and server `auto` profile currently run Adaptive Bayesian EV ($\gamma = 0.0, \eta = 24.0$, cross-round carryover $0.65$). Larger duplicate sweeps ($\ge 250$ decks/cell with paired deck-level CIs via `scripts/eval_tournament.py`) directly comparing Single-Policy MMD, Static Risk-Averse ($\gamma = 4.0, \eta = 8.0$), Adaptive Risk-Averse ($\gamma = 4.0, \eta = 8.0$), and Adaptive Bayesian EV ($\gamma = 0.0, \eta = 24.0$) are planned to finalize the unified production search configuration.
 
-### 6.5 Implementation and Deployment Notes
+### 6.5 Implementation and Client-Side Web Deployment
 
-Training uses a lightweight vectorized C++17 environment (`VecUnoEnv`, 512 parallel instances) with mixed-precision `bfloat16` forward passes and full `float32` RL target/KL computations, completing 100M self-play steps in $\approx 3.5\text{ hours}$ on a single CUDA GPU ($\approx 5\text{ hours}$ on Apple Silicon MPS). Rule execution was verified with zero mask or state mismatches across 10,000 games ($1.90\text{M}$ steps) against a Python reference implementation.
+Training runs with a vectorized C++17 environment (512 parallel instances) using `bfloat16` mixed precision for forward passes and `float32` for all RL target and KL calculations, completing 100M self-play steps in $\approx 3.5\text{ hours}$ on a single CUDA GPU ($\approx 5\text{ hours}$ on Apple Silicon MPS). Rule execution was verified with zero mismatches across 10,000 games ($1.90\text{M}$ steps) against a reference Python implementation.
 
-For browser deployment, `scripts/export_onnx.py` exports `UnoActorNet` ($8.58\text{ MB}$) and `UnoBeliefNet` (`belief_enc.onnx` $2.62\text{ MB}$ + `belief_dec.onnx` $6.65\text{ MB}$) to ONNX (`opset 17`), replacing fused scaled dot-product attention with explicit `MatMul -> Scale -> Add -> Softmax -> MatMul` ops for native WebGPU execution. Numerical parity was verified at **100/100 argmax match** between PyTorch FP32 and ONNX (`max abs. diff` $1.97 \times 10^{-6}$ on actor probabilities), and **4,000/4,000 exact step parity** between the browser JavaScript feature/rollout implementation and C++ traces. Inside a non-blocking Web Worker, the browser client runs portfolio MMD search up to 512 worlds ($D=14$) on WebGPU or 96 worlds ($D=8$) on WASM.
+For web deployment, `scripts/export_onnx.py` exports `UnoActorNet` ($8.58\text{ MB}$) and `UnoBeliefNet` (`belief_enc.onnx` $2.62\text{ MB}$ + `belief_dec.onnx` $6.65\text{ MB}$) to ONNX (`opset 17`), replacing fused scaled dot-product attention with explicit `MatMul -> Scale -> Add -> Softmax -> MatMul` operations for native WebGPU execution. Numerical parity was verified at **100/100 argmax match** between PyTorch FP32 and ONNX (`max abs. diff` $1.97 \times 10^{-6}$ on actor probabilities) and **4,000/4,000 exact step parity** between the browser JS feature/rollout code and C++ traces. Inside a non-blocking Web Worker, the browser runs search up to 512 worlds ($D = 14$) on WebGPU or 96 worlds ($D = 8$) on WASM.
 
 ---
 
 ## 7. Limitations and Future Work
 
-1. **Finite-Sample Evaluation Variance and Human Play:** At 200 duplicate games per ablation cell, subtle differences between static risk-averse ($\gamma = 4.0$) and online Bayesian ($\gamma = 0.0$ vs. $\gamma = 4.0$) aggregation remain statistically overlapping. Scaling evaluations to $\ge 1{,}000$ duplicate decks per cell, reporting paired deck-level bootstrap CIs, and evaluating against skilled human players remain important next steps.
-2. **Exploitability Measurement:** Exact best-response exploitability is intractable for full 108-card 1v1 UNO. While our 15M-step neural exploiter provides an empirical lower bound, evaluating stochastic best responses (matching training temperature) and training larger-budget exploiters from scratch would provide a stricter Nash-approximation diagnostic.
-3. **Variance Proxy Under Nonlinear Risk Aggregation:** Under $\gamma > 0$, our Empirical-Bayes shrinkage uses the stratified linear variance of paired world advantages $A_{a,k}$ rather than the delta-method standard error of the nonlinear entropic risk functional $Q_{\text{rob}}(a)$. Deriving an exact bootstrap or influence-function variance estimator for $Q_{\text{rob}}$ is a clean theoretical refinement.
-4. **Fixed Opponent Portfolio and Scope:** The three-style portfolio covers blueprint, aggressive, and noisy play via zero-cost policy transformations, but cannot represent qualitatively distinct human strategies (e.g., deliberate color-trapping). Furthermore, the engine is restricted to 1v1 play; extending to 3–4 player UNO introduces coalition/kingmaking equilibria and non-zero-sum dynamics. Finally, Tier-2 endgame PDCFR+ currently runs only on the Python backend and is not yet ported to the browser Web Worker.
+1. **Statistical Power & Unified Search Selection:** Definitive selection among single-policy MMD, static risk-averse portfolio ($\gamma > 0$), and adaptive Bayesian EV ($\gamma = 0$) requires larger duplicate matches ($\ge 250\text{--}1{,}000$ decks/cell), paired deck-level confidence intervals, and evaluation against human players.
+2. **Exploitability Diagnostics:** Exact Nash exploitability is intractable for 108-card 1v1 UNO. Evaluating neural exploiters stochastically (matching training temperature) and across larger compute budgets will give a tighter empirical lower bound on exploitability.
+3. **Variance Proxy Under Nonlinear Aggregation:** When $\gamma > 0$, advantage shrinkage currently uses the linear stratified variance of paired world advantages $A_{a,k}$ rather than the delta-method SE of the nonlinear entropic risk functional $Q_{\text{agg}}(a)$.
+4. **Opponent Diversity & Multi-Player Scope:** The three-style portfolio is zero-cost but fixed, and the ruleset is restricted to 1v1 play (3–4 player UNO introduces non-zero-sum kingmaking and turn-reversal rings).
 
 ---
 
 ## 8. Conclusion
 
-Ataraxos-UNO demonstrates that modern imperfect-information RL techniques—non-alternating VRPO Expected SARSA($\lambda$), Dual-Anchor EMAgnet regularization, provenance-exact autoregressive belief modeling, and risk-averse portfolio MMD search—can be trained on a single GPU in a few hours and deployed with exact numerical parity inside a web browser. Our ablations highlight both the effectiveness of portfolio rollouts in countering rollout overfitting against OOD opponents and the importance of exact card-counting provenance and statistical rigor when evaluating high-variance card games.
+Ataraxos-UNO demonstrates that regularized imperfect-information self-play (VRPO + EMAgnet + $S_4$ symmetry), provenance-exact autoregressive belief modeling, and lightweight MMD rollout search can produce a competitive 1v1 UNO agent on a single GPU and ship with exact parity in a browser. Current work centers on higher-powered paired benchmarking across search modes and exploiters to finalize the optimal test-time search policy.
 
 ---
 
 ## References
 
-- **Brown, N., & Sandholm, T. (2019).** Solving imperfect-information games via discounted regret. *Proceedings of the AAAI Conference on Artificial Intelligence (AAAI-19)*, 33(01), 1829–1836.
 - **Fan, Z., & Farina, G. (2026).** GAE falls short in imperfect-information self-play reinforcement learning. *arXiv preprint arXiv:2605.19235*.
-- **Farina, G., Kroer, C., & Sandholm, T. (2021).** Faster game solving via predictive Blackwell approachability: Connecting regret matching and mirror descent. *Proceedings of the AAAI Conference on Artificial Intelligence (AAAI-21)*, 35(6), 5363–5371.
 - **Maidment, T., Lanier, J. B., McDonald, C., Tsang, N., Vinitsky, E., Fox, R., Wang, A., & Kerr, W. N. (2026).** EMAgnet: Parameter-space EMA regularization for policy gradient self-play in large games. *NExT-Game 2026 (ICML 2026 Workshop)*. *arXiv preprint arXiv:2606.23995*.
 - **Schulman, J., Wolski, F., Dhariwal, P., Radford, A., & Klimov, O. (2017).** Proximal policy optimization algorithms. *arXiv preprint arXiv:1707.06347*.
 - **Sokota, S., D'Orazio, R., Kolter, J. Z., Loizou, N., Lanctot, M., Mitliagkas, I., Brown, N., & Kroer, C. (2023).** A unified approach to reinforcement learning, quantal response equilibria, and two-player zero-sum games. *International Conference on Learning Representations (ICLR 2023)*. *arXiv preprint arXiv:2206.05825*.
 - **Sokota, S., Vinitsky, E., Hu, H., Fan, Z., Kolter, J. Z., & Farina, G. (2026).** Scalable decision-making for games of imperfect information. *Nature*, 658(8134), 55–59. https://doi.org/10.1038/s41586-026-11036-y (*arXiv:2511.07312*).
-- **Xu, H., Li, K., Liu, B., Fu, H., Fu, Q., Xing, J., & Cheng, J. (2024).** Minimizing weighted counterfactual regret with optimistic online mirror descent. *Proceedings of the 33rd International Joint Conference on Artificial Intelligence (IJCAI 2024)*. *arXiv preprint arXiv:2404.13891*.
-- **Zinkevich, M., Johanson, M., Bowling, M., & Piccione, C. (2007).** Regret minimization in games with incomplete information. *Advances in Neural Information Processing Systems (NeurIPS 2007)*, 20.
 
 ---
 
@@ -308,24 +291,23 @@ Ataraxos-UNO demonstrates that modern imperfect-information RL techniques—non-
 | Stage 2 ($30\text{--}100\text{M}$ steps) | EMAgnet ($\rho = 0.985$), $\alpha_{\text{mag}}: 0.04 \to 0.01$, $\alpha_{\text{floor}}: 0.006 \to 0.002$ |
 | Symmetry augmentation | Per-step on-policy $S_4$ ($24\times$) |
 
-### A.2 Belief Network Training (`uno_ataraxos/train_belief.py`)
+### A.2 Belief Network (`uno_ataraxos/train_belief.py`) & Exploiter (`uno_ataraxos/train_exploiter.py`)
 
-| Parameter | Value |
-| :--- | :--- |
-| Total positions / Replay buffer capacity | $20{,}000{,}000$ / $32{,}768$ |
-| Parallel environments / Batch size | $256$ / $256$ |
-| History token dropout / $S_4$ augmentation | $0.15$ / Pre-unpacking per-sample $S_4$ |
-| Learning rate / Schedule / Grad clip | $3\times 10^{-4}$ (script default $4\times 10^{-4}$) / Cosine to $0.1\times$ / $1.0$ |
-| Opponent mixture (256 envs) | 50% BP–BP, 20% BP–HighTemp/Snap, 20% BP–Expert, 10% BP–Greedy/Random |
+| Parameter | Belief Network | Neural Exploiter |
+| :--- | :--- | :--- |
+| Budget | $20{,}000{,}000$ positions | $15{,}000{,}000$ steps (`--init-from-target`) |
+| Parallel envs / Batch size | $256$ / $256$ (buffer $32{,}768$) | $512$ ($T=64$) / $2{,}048$ (4 PPO epochs) |
+| Learning rate (cosine) | $3\times 10^{-4}$ to $0.1\times$ | Actor $10^{-4} \to 2\times 10^{-5}$, Critic $2\times 10^{-4} \to 5\times 10^{-5}$ |
+| Regularization | History dropout $0.15$, pre-unpack $S_4$ | $\beta_{\text{step}} = 0.02$, $\alpha_{\text{unif}} = 0.001$, on-policy $S_4$ |
+| Training opponents | 50% BP, 20% HighTemp/Snap, 20% Expert, 10% Greedy/Rand | Frozen 100M Blueprint (50/50 seat split) |
 
-### A.3 Test-Time Search Configurations
+### A.3 Test-Time Search Settings Compared
 
-| Parameter | Ablation B (Static Risk-Averse) | Browser / Server `auto` (Adaptive EV) | Tier-2 Endgame PDCFR+ |
-| :--- | :---: | :---: | :---: |
-| Portfolio weights $(w_0, w_1, w_2)$ | $(0.45, 0.35, 0.20)$ (fixed) | Prior $(0.45, 0.35, 0.20)$, online Bayes | — |
-| Entropic risk aversion $\gamma$ | $4.0$ | $0.0$ (expected value) | — |
-| MMD $\eta$ / magnet $\tau$ | $8.0$ / $0.002$ | $24.0$ / $0.002$ | — |
-| Prior floor $\epsilon_{\text{floor}}$ / EB shrink $c_{\text{eb}}$ | $0.03$ / $1.0$ | $0.03$ / $1.0$ | — |
-| Belief temp $T_b$ / uniform mix $u_{\text{mix}}$ | $1.15$ / $0.12$ | Adaptive $[1.0, 1.6]$ / $[0.03, 0.25]$ | Inherited from tracker |
-| World budget $W_{\max}$ / depth $D$ | $512$ / $14$ | Worker: $512/14$ (WebGPU), $96/8$ (WASM) | $M \le 16$, $3$-ply, $150$ iters |
-| PDCFR+ $(\alpha, \beta, \gamma_{\text{strat}})$ / BP anchor | — | — | $(2.0, 0.5, 2.0)$ / $0.10$ |
+| Parameter | Static Risk-Averse Portfolio | Browser / Server `auto` (Adaptive EV) |
+| :--- | :---: | :---: |
+| Portfolio weights $(w_0, w_1, w_2)$ | $(0.45, 0.35, 0.20)$ (fixed) | Prior $(0.45, 0.35, 0.20)$, online Bayes |
+| Entropic risk aversion $\gamma$ | $4.0$ | $0.0$ (expected value) |
+| MMD $\eta$ / magnet $\tau$ | $8.0$ / $0.002$ | $24.0$ / $0.002$ |
+| Prior floor $\epsilon_{\text{floor}}$ / shrinkage $c_{\text{eb}}$ | $0.03$ / $1.0$ | $0.03$ / $1.0$ |
+| Belief temp $T_b$ / uniform mix $u_{\text{mix}}$ | $1.15$ / $0.12$ | Adaptive $[1.0, 1.6]$ / $[0.03, 0.25]$ |
+| World budget $W_{\max}$ / depth $D$ | $512$ / $14$ | Worker: $512/14$ (WebGPU), $96/8$ (WASM) |

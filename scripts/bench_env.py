@@ -28,7 +28,7 @@ def benchmark_vec_env(
     num_threads: int = 0,
 ):
     print("=" * 70)
-    print("  UNO-ATARAXOS VECUNOENV THROUGHPUT BENCHMARK (MILESTONE 1)")
+    print("  UNO-ATARAXOS VECUNOENV THROUGHPUT BENCHMARK")
     print("=" * 70)
     print(f"Platform:       {platform.platform()} ({platform.machine()})")
     print(f"CPU count:      {os.cpu_count()} cores")

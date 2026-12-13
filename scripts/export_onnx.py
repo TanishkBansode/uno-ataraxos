@@ -29,7 +29,7 @@ import torch.nn.functional as F
 
 from uno_ataraxos import UnoEngine, VecUnoEnv
 from uno_ataraxos.belief import UnoBeliefNet, belief_step_legal_mask, compute_eligible
-from uno_ataraxos.networks import UnoActorNet, UnoQCriticNet
+from uno_ataraxos.networks import UnoActorNet
 from uno_ataraxos.rl_math import masked_log_softmax
 
 
@@ -248,140 +248,6 @@ class BeliefDecExportWrapper(nn.Module):
         return step_probs
 
 
-class CriticExportWrapper(nn.Module):
-    """WebGPU-safe export wrapper for UnoQCriticNet with dynamic batching."""
-
-    def __init__(self, critic: UnoQCriticNet):
-        super().__init__()
-        self.critic = critic
-
-    def forward(
-        self,
-        card_features: torch.Tensor,   # [B, 54, 7] float32
-        opp_hand_counts: torch.Tensor, # [B, 54] float32
-        global_features: torch.Tensor, # [B, 10] float32
-        history_tokens: torch.Tensor,  # [B, 48, 5] int64
-    ) -> torch.Tensor:
-        bb = self.critic.backbone
-        B = card_features.shape[0]
-
-        card_features_critic = torch.cat([
-            card_features,
-            opp_hand_counts.unsqueeze(-1),
-        ], dim=-1)  # [B, 54, 8]
-
-        norm_cards = torch.cat([card_features_critic[:, :, :4] / 4.0, card_features_critic[:, :, 4:7], card_features_critic[:, :, 7:8] / 4.0], dim=-1)
-        cards_flat = norm_cards.flatten(1)
-        x_board = torch.cat([cards_flat, global_features], dim=-1)
-        state_emb = F.silu(bb.board_norm(bb.board_proj(x_board)))
-
-        actor_rel = history_tokens[..., 0].clamp(0, 2)
-        action_id = history_tokens[..., 1].clamp(0, 61)
-        color_before = history_tokens[..., 2].clamp(0, 4)
-        stack_before = history_tokens[..., 3].clamp(0, 16)
-        cards_drawn = history_tokens[..., 4].clamp(0, 16)
-
-        hist_emb = torch.cat([
-            bb.emb_actor_rel(actor_rel),
-            bb.emb_action_id(action_id),
-            bb.emb_color(color_before),
-            bb.emb_stack(stack_before),
-            bb.emb_drawn(cards_drawn),
-        ], dim=-1)
-
-        valid_mask = (actor_rel != 2).float().unsqueeze(-1)
-        h = (bb.hist_proj(hist_emb) + bb.hist_pos) * valid_mask
-
-        h_conv = h.transpose(1, 2)
-        vm_conv = valid_mask.transpose(1, 2)
-        for conv, norm in zip(bb.convs, bb.conv_norms):
-            res = h_conv
-            out = F.silu(norm(conv(h_conv)))
-            h_conv = (res + out) * vm_conv
-        h = h_conv.transpose(1, 2)
-
-        valid_count = valid_mask.sum(dim=1).clamp_min(1.0)
-        hist_mean = h.sum(dim=1) / valid_count
-        has_valid_hist = (actor_rel != 2).any(dim=1, keepdim=True)
-        hist_mean = torch.where(has_valid_hist, hist_mean, torch.zeros_like(hist_mean))
-
-        Q = bb.q_proj(state_emb).view(B, 4, bb.n_heads, bb.head_dim).permute(0, 2, 1, 3)
-        KV_in = torch.cat([bb.null_kv.expand(B, -1, -1), h], dim=1)
-        K = bb.k_proj(KV_in).view(B, 49, bb.n_heads, bb.head_dim).permute(0, 2, 1, 3)
-        V = bb.v_proj(KV_in).view(B, 49, bb.n_heads, bb.head_dim).permute(0, 2, 1, 3)
-
-        null_valid = torch.ones((B, 1), dtype=torch.bool, device=card_features.device)
-        hist_valid_bool = (actor_rel != 2)
-        kv_valid = torch.cat([null_valid, hist_valid_bool], dim=1)
-        float_mask = torch.where(kv_valid.unsqueeze(1).unsqueeze(2), 0.0, -1e9)
-
-        scale = 1.0 / math.sqrt(bb.head_dim)
-        scores = torch.matmul(Q, K.transpose(-2, -1)) * scale + float_mask
-        attn_weights = F.softmax(scores, dim=-1)
-        attn_out = torch.matmul(attn_weights, V)
-        attn_out = attn_out.permute(0, 2, 1, 3).reshape(B, 4, bb.d_hist)
-        hist_attn_out = bb.out_proj(attn_out).reshape(B, 4 * bb.d_hist)
-
-        fused = bb.fusion(torch.cat([state_emb, hist_attn_out, hist_mean], dim=-1))
-        x = fused
-        for norm, block in zip(bb.trunk_norms, bb.trunk_blocks):
-            x = x + block(norm(x))
-        trunk = bb.final_norm(x)
-
-        q_values = torch.tanh(self.critic.q_head(trunk))
-        return q_values
-
-
-def run_critic_parity_test(onnx_path: str, critic_net: UnoQCriticNet, num_states: int = 100) -> None:
-    """Run mandatory parity test asserting critic max diff < 1e-4."""
-    print(f"\n[Critic Parity Test] Validating {onnx_path} across {num_states} real VecUnoEnv states...")
-    sess = ort.InferenceSession(onnx_path)
-
-    env = VecUnoEnv(num_envs=20, seed=123)
-    obs = env.reset()
-
-    states_tested = 0
-    max_q_diff = 0.0
-
-    while states_tested < num_states:
-        for e in range(20):
-            if states_tested >= num_states:
-                break
-            cf = obs["card_features_actor"][e : e + 1]
-            oh = obs["opp_hand_counts"][e : e + 1]
-            gf = obs["global_features"][e : e + 1]
-            ht = obs["history_tokens"][e : e + 1].astype(np.int64)
-
-            ort_out = sess.run(None, {
-                "card_features": cf,
-                "opp_hand_counts": oh,
-                "global_features": gf,
-                "history_tokens": ht,
-            })
-            ort_q = ort_out[0][0]
-
-            with torch.no_grad():
-                cf_t = torch.from_numpy(cf)
-                oh_t = torch.from_numpy(oh)
-                gf_t = torch.from_numpy(gf)
-                ht_t = torch.from_numpy(ht)
-                pt_q = critic_net(cf_t, oh_t, gf_t, ht_t).numpy()[0]
-
-            diff = float(np.abs(ort_q - pt_q).max())
-            max_q_diff = max(max_q_diff, diff)
-            states_tested += 1
-
-        actions = np.zeros(20, dtype=np.int32)
-        for e in range(20):
-            legal = np.where(obs["legal_mask"][e] > 0.5)[0]
-            actions[e] = np.random.choice(legal)
-        obs, _, _, _ = env.step(actions)
-
-    print(f"[Critic Parity Result] States: {states_tested} | Max Q Diff: {max_q_diff:.8e}")
-    assert max_q_diff < 1e-4, f"Critic Q diff too large! {max_q_diff} >= 1e-4"
-    print(">>> CRITIC PARITY TEST PASSED! Max Q diff < 1e-4 verified.")
-
-
 def run_actor_parity_test(onnx_path: str, actor_net: UnoActorNet, num_states: int = 100) -> None:
     """Run mandatory parity test asserting argmax match 100/100 and max diff < 1e-4 for probs & WDL."""
     print(f"\n[Parity Test] Validating {onnx_path} across {num_states} real VecUnoEnv states...")
@@ -548,7 +414,6 @@ def main():
     parser.add_argument("--belief", type=str, default="runs/belief_20m/best.pt", help="Path to belief checkpoint")
     parser.add_argument("--output-dir", type=str, default="web/model", help="Target output directory")
     parser.add_argument("--weight-int8", action="store_true", help="Also generate weight-only INT8 quantized actor ONNX")
-    parser.add_argument("--export-critic", action="store_true", help="Also export optional ataraxos_critic.onnx (unused by browser client)")
     parser.add_argument("--skip-belief", action="store_true", help="Skip belief net export")
     parser.add_argument("--skip-parity", action="store_true", help="Skip 100-state parity test")
     args = parser.parse_args()
@@ -598,46 +463,7 @@ def main():
     actor_size_mb = actor_onnx_path.stat().st_size / (1024 * 1024)
     print(f"Exported ataraxos_actor.onnx: {actor_size_mb:.2f} MB.")
 
-    # 3. Export Optional UnoQCriticNet
-    if args.export_critic and ("critic_state_dict" in ckpt or "critic" in ckpt):
-        print(f"\n2. Loading UnoQCriticNet from {args.blueprint}...")
-        critic = UnoQCriticNet()
-        raw_critic = ckpt.get("critic_state_dict", ckpt.get("critic", ckpt))
-        critic_state = {k[len("_orig_mod."):] if k.startswith("_orig_mod.") else k: v for k, v in raw_critic.items()}
-        critic.load_state_dict(critic_state)
-        critic.eval()
-        c_params = sum(p.numel() for p in critic.parameters())
-        print(f"Critic loaded successfully ({c_params:,} params, ~{c_params * 4 / (1024 * 1024):.2f} MB FP32).")
-
-        critic_wrapper = CriticExportWrapper(critic)
-        critic_wrapper.eval()
-
-        oh_dummy = torch.randn(1, 54, dtype=torch.float32)
-        critic_onnx_path = out_dir / "ataraxos_critic.onnx"
-        print(f"Exporting Critic ONNX to {critic_onnx_path} (opset 17)...")
-        torch.onnx.export(
-            critic_wrapper,
-            (cf_dummy, oh_dummy, gf_dummy, ht_dummy),
-            str(critic_onnx_path),
-            input_names=["card_features", "opp_hand_counts", "global_features", "history_tokens"],
-            output_names=["q_values"],
-            dynamic_axes={
-                "card_features": {0: "batch_size"},
-                "opp_hand_counts": {0: "batch_size"},
-                "global_features": {0: "batch_size"},
-                "history_tokens": {0: "batch_size"},
-                "q_values": {0: "batch_size"},
-            },
-            opset_version=17,
-            dynamo=False,
-        )
-        c_size_mb = critic_onnx_path.stat().st_size / (1024 * 1024)
-        print(f"Exported ataraxos_critic.onnx: {c_size_mb:.2f} MB.")
-
-        if not args.skip_parity:
-            run_critic_parity_test(str(critic_onnx_path), critic, num_states=100)
-
-    # 4. Optional INT8 Quantization
+    # 3. Optional INT8 Quantization
     if args.weight_int8:
         import onnxruntime.quantization as oq
         int8_path = out_dir / "ataraxos_actor_int8.onnx"

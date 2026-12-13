@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Scientific 2-Stage 3-Axis Pareto Search Tuning (Milestone 7).
+"""Scientific 2-Stage 3-Axis Pareto Search Tuning.
 
-Evaluates 10 principled research-backed search configurations over paired common
+Evaluates 10 research-backed search configurations over paired common
 random decks across 3 axes:
 1. vs Pure 100M Blueprint
 2. vs ExpertHeuristicBot
@@ -9,7 +9,6 @@ random decks across 3 axes:
 
 Stage 1: Coarse screening of 10 configs on 60 decks (120 mirrored games/axis = 240 games/config).
 Stage 2: Finalist verification on 150 decks (300 mirrored games/axis) across all 3 axes.
-Final Check: Winning Tier-1 MMD vs Winning Hybrid (Tier-1 + Tier-2 Endgame PDCFR+).
 Saves the winning configuration to runs/search_config.json.
 
 Usage:
@@ -445,106 +444,6 @@ def run_stage_2(
     return scorecard, winner
 
 
-def run_tier1_vs_hybrid(
-    blueprint_path: str,
-    belief_path: str,
-    exploiter_path: str,
-    winner_cfg: Dict[str, Any],
-    num_decks: int = 150,
-    device: Optional[torch.device] = None,
-) -> Dict[str, Any]:
-    """Head-to-head comparison: Winning Tier-1 MMD vs Winning Hybrid (Tier-1 + Tier-2 PDCFR+)."""
-    if device is None:
-        device = get_device()
-
-    print("\n" + "=" * 80)
-    print("FINAL HEAD-TO-HEAD: Winning Tier-1 MMD vs Winning Hybrid (Tier-1 + Tier-2 PDCFR+)")
-    print(f"Decks: {num_decks} | Games per axis: {2 * num_decks} (300 mirrored games)")
-    print("=" * 80)
-
-    common_seeds = [70000 + d * 10007 for d in range(num_decks)]
-    total_games = 2 * num_decks
-
-    pure_bp = AtaraxosUnoAgent(blueprint_ckpt=blueprint_path, mode="blueprint", device=device, warmup=False)
-    expert = ExpertHeuristicBot()
-    exploiter = AtaraxosUnoAgent(blueprint_ckpt=exploiter_path, mode="blueprint", device=device, warmup=False)
-
-    # 1. Tier-1 MMD Agent
-    agent_t1 = AtaraxosUnoAgent(
-        blueprint_ckpt=blueprint_path,
-        belief_ckpt=belief_path,
-        mode="mmd_search",
-        device=device,
-        rollout_temp=winner_cfg["rollout_temp"],
-        depth=winner_cfg["depth"],
-        bp_floor=winner_cfg["bp_floor"],
-        eb_shrink=winner_cfg["eb_shrink"],
-        eta=winner_cfg["eta"],
-        tau=winner_cfg["tau"],
-        max_total_worlds=768,
-        leaf_eval="wdl",
-        warmup=False,
-    )
-
-    # 2. Hybrid Agent (MMD Search + Endgame PDCFR+)
-    agent_hybrid = AtaraxosUnoAgent(
-        blueprint_ckpt=blueprint_path,
-        belief_ckpt=belief_path,
-        mode="hybrid",
-        device=device,
-        rollout_temp=winner_cfg["rollout_temp"],
-        depth=winner_cfg["depth"],
-        bp_floor=winner_cfg["bp_floor"],
-        eb_shrink=winner_cfg["eb_shrink"],
-        eta=winner_cfg["eta"],
-        tau=winner_cfg["tau"],
-        max_total_worlds=768,
-        leaf_eval="wdl",
-        iterations=150,
-        M_max=16,
-        warmup=False,
-    )
-
-    print("Evaluating Tier-1 MMD ...")
-    w1_bp, d1_bp, _, lats1 = play_duplicate_match(agent_t1, pure_bp, common_seeds, record_latencies=True)
-    w1_ex, d1_ex, _, _ = play_duplicate_match(agent_t1, expert, common_seeds, record_latencies=False)
-    w1_exp, d1_exp, _, _ = play_duplicate_match(agent_t1, exploiter, common_seeds, record_latencies=False)
-
-    wr1_bp = (w1_bp + 0.5 * d1_bp) / total_games * 100.0
-    wr1_ex = (w1_ex + 0.5 * d1_ex) / total_games * 100.0
-    wr1_exp = (w1_exp + 0.5 * d1_exp) / total_games * 100.0
-    avg1 = (wr1_bp + wr1_ex + wr1_exp) / 3.0
-    mean_lat1 = float(np.mean(lats1)) if lats1 else 0.0
-
-    print("Evaluating Hybrid (Tier-1 + Tier-2 PDCFR+) ...")
-    w2_bp, d2_bp, _, lats2 = play_duplicate_match(agent_hybrid, pure_bp, common_seeds, record_latencies=True)
-    w2_ex, d2_ex, _, _ = play_duplicate_match(agent_hybrid, expert, common_seeds, record_latencies=False)
-    w2_exp, d2_exp, _, _ = play_duplicate_match(agent_hybrid, exploiter, common_seeds, record_latencies=False)
-
-    wr2_bp = (w2_bp + 0.5 * d2_bp) / total_games * 100.0
-    wr2_ex = (w2_ex + 0.5 * d2_ex) / total_games * 100.0
-    wr2_exp = (w2_exp + 0.5 * d2_exp) / total_games * 100.0
-    avg2 = (wr2_bp + wr2_ex + wr2_exp) / 3.0
-    mean_lat2 = float(np.mean(lats2)) if lats2 else 0.0
-
-    best_mode = "hybrid" if avg2 >= avg1 else "mmd_search"
-
-    print("\n" + "=" * 90)
-    print("TIER-1 VS HYBRID FINAL CHECK (300 mirrored games/axis):")
-    print(f"{'Mode':<18} | {'vs BP':<7} | {'vs Expert':<9} | {'vs Exploiter':<12} | {'3-Axis Avg':<10} | {'mean ms':<8}")
-    print("-" * 90)
-    print(f"{'Tier-1 MMD':<18} | {wr1_bp:6.1f}% | {wr1_ex:8.1f}% | {wr1_exp:11.1f}% | {avg1:9.1f}% | {mean_lat1:7.1f}")
-    print(f"{'Hybrid (+ PDCFR+)':<18} | {wr2_bp:6.1f}% | {wr2_ex:8.1f}% | {wr2_exp:11.1f}% | {avg2:9.1f}% | {mean_lat2:7.1f}")
-    print("=" * 90)
-    print(f"Recommended Default Mode: {best_mode.upper()} ({'+' if avg2 >= avg1 else ''}{avg2 - avg1:+.1f}% lift)\n")
-
-    return {
-        "best_mode": best_mode,
-        "t1": {"wr_bp": wr1_bp, "wr_expert": wr1_ex, "wr_exploiter": wr1_exp, "avg": avg1, "lat": mean_lat1},
-        "hybrid": {"wr_bp": wr2_bp, "wr_expert": wr2_ex, "wr_exploiter": wr2_exp, "avg": avg2, "lat": mean_lat2},
-    }
-
-
 def main():
     parser = argparse.ArgumentParser(description="Scientific 2-Stage 3-Axis Pareto Search Tuning")
     parser.add_argument("--blueprint", type=str, default="runs/blueprint_100m/latest.pt", help="Path to Blueprint checkpoint")
@@ -560,7 +459,7 @@ def main():
     exploiter_path = resolve_exploiter_path(args.exploiter)
 
     print("=" * 80)
-    print("      MILESTONE 7: SCIENTIFIC 2-STAGE 3-AXIS PARETO SEARCH TUNING")
+    print("      SCIENTIFIC 2-STAGE 3-AXIS PARETO SEARCH TUNING")
     print("=" * 80)
     print(f"Device:    {device}")
     print(f"Blueprint: {args.blueprint}")
@@ -595,19 +494,9 @@ def main():
         device=device,
     )
 
-    # --- Final Check: Tier-1 MMD vs Hybrid ---
-    comp = run_tier1_vs_hybrid(
-        blueprint_path=args.blueprint,
-        belief_path=args.belief,
-        exploiter_path=exploiter_path,
-        winner_cfg=winner,
-        num_decks=stage2_decks,
-        device=device,
-    )
-
     # Write Winning search_config.json
     final_config = {
-        "mode": comp["best_mode"],
+        "mode": "mmd_search",
         "rollout_temp": winner["rollout_temp"],
         "depth": winner["depth"],
         "bp_floor": winner["bp_floor"],
@@ -617,8 +506,6 @@ def main():
         "leaf_eval": "wdl",
         "max_total_worlds": 768,
         "K": 128,
-        "iterations": 150,
-        "M_max": 16,
         "win_rate_vs_blueprint": winner["wr_bp"],
         "win_rate_vs_expert": winner["wr_expert"],
         "win_rate_vs_exploiter": winner["wr_exploiter"],
