@@ -15,7 +15,7 @@ The interface supports two execution architectures depending on your setup:
 | **Python / C++ Required** | **No** (Zero backend) | **Yes** (Python 3.9+, PyTorch, C++17 extension) |
 | **Inference Engine** | ONNX Runtime Web (WebGPU / WASM) | Native PyTorch + C++ `VecUnoEnv` |
 | **Model Execution** | **Client-side** (User's GPU via WebGPU, or WASM CPU fallback) | **Server-side** (Host CUDA, Apple Silicon MPS, or CPU) |
-| **Search Capabilities** | In-browser Web Worker 3-style Portfolio Search `(Blueprint, Aggressive, Unpredictable)` with adaptive Bayesian EV (`riskGamma = 0.0`, `eta = 24.0`, adaptive `uniformMix = 0.03–0.25`) and cross-round style tracking (WebGPU: 512 worlds / 14 plies, WASM: 96 worlds / 8 plies) | Full `AtaraxosUnoAgent` (endgame PDCFR+ solver, online Bayesian style tracker, Static Risk-Averse ablation `risk_gamma = 4.0, eta = 8.0, uniform_mix = 0.12`, all ablation modes) |
+| **Search Capabilities** | In-browser Web Worker 3-style Portfolio Search `(Blueprint, Aggressive, Unpredictable)` with adaptive Bayesian EV (`riskGamma = 0.0`, `eta = 24.0`, adaptive `uniformMix = 0.03–0.25`) and cross-round style tracking (WebGPU: 512 worlds / 14 plies, WASM: 96 worlds / 8 plies) | Full `AtaraxosUnoAgent` (`auto`, `blueprint`, `mmd_single`, `portfolio_risk_averse`, `portfolio_adaptive` modes with online Bayesian style tracker and optional centralized Q-critic leaf evaluation) |
 | **Static Hosting** | **Supported** (GitHub Pages, Cloudflare Pages, `npx serve`) | Requires a running Python host process |
 | **Network Requests** | **None during gameplay** (Models download once and use the browser HTTP cache) | HTTP `POST /api/predict_choice` per bot turn |
 
@@ -76,7 +76,7 @@ python scripts/export_onnx.py \
 ```
 This script validates:
 - 100/100 argmax action parity between PyTorch and ONNX Runtime.
-- Max absolute difference $< 10^{-4}$ on output probability and Q-value tensors.
+- Max absolute difference $< 10^{-4}$ on output probability and WDL tensors.
 
 ---
 

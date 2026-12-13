@@ -1,13 +1,5 @@
 // Client-Side In-Browser Ataraxos Portfolio Search Engine
-// Implements Update-Equivalence Tabular MMD Search with:
-// 1. 3-Style Opponent Portfolio: Blueprint (0.45), Aggressive No-VDraw (0.35), Noisy (0.20)
-// 2. Cross-round persistent Bayesian opponent style tracking (soft carryover across rounds)
-// 3. Bayesian Posterior EV Aggregation (riskGamma = 0.0, with soft-minimax support for gamma > 0)
-// 4. Empirical-Bayes signal/noise shrinkage filter
-// 5. Closed-form MMD policy improvement with eta = 24.0, tau = 0.002, bp_floor = 0.03
-// 6. Automatic Context & Device-Aware World Budgeting:
-//    - Web Worker WebGPU: 512 worlds / 14 plies (WASM: 96 worlds / 8 plies)
-//    - Main-thread fallback WebGPU: 192 worlds / 10 plies (WASM: 48 worlds / 6 plies)
+// Implements Update-Equivalence Tabular Magnetic Mirror Descent (MMD) Search.
 
 import {
   ACTION_NAMES,
@@ -21,6 +13,29 @@ import {
 import { FastVecUnoEnv, FastUnoEnv, mulberry32, shuffleArray } from "./fast-rollout.js";
 import { ensureOrt } from "./onnx-engine.js";
 
+// Centralized browser search defaults (single edit point after benchmarking)
+export const DEFAULT_SEARCH_CONFIG = {
+  usePortfolio: true,
+  useAdaptiveBayes: true,
+  portfolioWeights: [0.45, 0.35, 0.20],
+  riskGamma: 0.0,
+  eta: 24.0,
+  tau: 0.002,
+  bpFloor: 0.03,
+  ebShrink: 1.0,
+  beliefTemp: 1.0,
+  uniformMix: 0.03,
+  carryover: 0.65,
+  worker: {
+    webgpu: { maxTotalWorlds: 512, maxDepth: 14, maxK: 64, minK: 16 },
+    wasm: { maxTotalWorlds: 96, maxDepth: 8, maxK: 24, minK: 8 },
+  },
+  mainThread: {
+    webgpu: { maxTotalWorlds: 192, maxDepth: 10, maxK: 32, minK: 8 },
+    wasm: { maxTotalWorlds: 48, maxDepth: 6, maxK: 32, minK: 8 },
+  },
+};
+
 // Card IDs for Belief X-Ray diagnostics
 const DRAW_2_CARD_IDS = [42, 45, 48, 51];
 const WILD_DRAW_4_CARD_ID = 53;
@@ -28,8 +43,6 @@ const RED_CARD_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 40, 41, 42];
 const GREEN_CARD_IDS = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 43, 44, 45];
 const BLUE_CARD_IDS = [20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 46, 47, 48];
 const YELLOW_CARD_IDS = [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 49, 50, 51];
-
-const DEFAULT_STYLE_PRIOR = [0.45, 0.35, 0.20];
 
 function disposeTensorMap(map) {
   if (!map) return;
@@ -41,8 +54,25 @@ function disposeTensorMap(map) {
 }
 
 export class RiskAverseSearchEngine {
-  constructor(onnxEngine) {
+  constructor(onnxEngine, config = {}) {
     this.onnxEngine = onnxEngine;
+    const cfg = config || {};
+    this.config = {
+      ...DEFAULT_SEARCH_CONFIG,
+      ...cfg,
+      portfolioWeights: Array.isArray(cfg.portfolioWeights)
+        ? cfg.portfolioWeights.slice(0, 3)
+        : [...DEFAULT_SEARCH_CONFIG.portfolioWeights],
+      worker: {
+        webgpu: { ...DEFAULT_SEARCH_CONFIG.worker.webgpu, ...(cfg.worker && cfg.worker.webgpu) },
+        wasm: { ...DEFAULT_SEARCH_CONFIG.worker.wasm, ...(cfg.worker && cfg.worker.wasm) },
+      },
+      mainThread: {
+        webgpu: { ...DEFAULT_SEARCH_CONFIG.mainThread.webgpu, ...(cfg.mainThread && cfg.mainThread.webgpu) },
+        wasm: { ...DEFAULT_SEARCH_CONFIG.mainThread.wasm, ...(cfg.mainThread && cfg.mainThread.wasm) },
+      },
+    };
+
     this.vecPool = new FastVecUnoEnv(64);
     this.adaptationState = {
       avgLatencyMs: 0,
@@ -50,15 +80,15 @@ export class RiskAverseSearchEngine {
       downgradedToFastActor: false,
     };
     this.oppTracker = {
-      prior: [...DEFAULT_STYLE_PRIOR],
-      weights: [...DEFAULT_STYLE_PRIOR],
+      prior: [...this.config.portfolioWeights],
+      weights: [...this.config.portfolioWeights],
       emaSurprisal: 0.5,
       cachedActionProbs: null, // Float32Array(3 * 61)
       lastObservedTurn: -1,
     };
   }
 
-  resetRound(preserveSession = true, carryover = 0.65) {
+  resetRound(preserveSession = true, carryover = this.config.carryover) {
     if (preserveSession) {
       const c = Math.min(1.0, Math.max(0.0, carryover));
       const blended = this.oppTracker.weights.map(
@@ -224,13 +254,28 @@ export class RiskAverseSearchEngine {
   }
 
   /**
-   * Run in-browser Milestone 8 Risk-Averse Portfolio Search.
+   * Run in-browser Portfolio / MMD Search using this.config.
    */
   async search({ rootEnv, deterministic = true }) {
     const t0 = performance.now();
     const ort = this.onnxEngine._ort || (await ensureOrt());
     const rootPlayer = rootEnv.currentPlayer;
-    this._updateOppTrackerFromHistory(rootEnv, rootPlayer);
+    const {
+      usePortfolio,
+      useAdaptiveBayes,
+      portfolioWeights,
+      riskGamma,
+      eta,
+      tau,
+      bpFloor,
+      ebShrink,
+    } = this.config;
+
+    if (usePortfolio && useAdaptiveBayes) {
+      this._updateOppTrackerFromHistory(rootEnv, rootPlayer);
+    } else {
+      this.oppTracker.cachedActionProbs = null;
+    }
     const legalMask = rootEnv.getLegalMask(rootPlayer);
 
     const legalActions = [];
@@ -309,8 +354,7 @@ export class RiskAverseSearchEngine {
       };
     }
 
-    // Apply bp_floor = 0.03
-    const bpFloor = 0.03;
+    // Apply configured bpFloor
     const numLegal = legalActions.length;
     const unifP = 1.0 / numLegal;
     const bpProbs = new Float32Array(61);
@@ -318,29 +362,29 @@ export class RiskAverseSearchEngine {
       bpProbs[a] = (1.0 - bpFloor) * bpProbsRaw[a] + bpFloor * unifP;
     }
 
-    // 2. Budget K_eff and rollout depth by device & execution context (Web Worker scales higher)
+    // 2. Budget K_eff and rollout depth by device & execution context
     const isWebGPU = this.onnxEngine.device === "webgpu";
     const inWorker =
       typeof WorkerGlobalScope !== "undefined" &&
       typeof self !== "undefined" &&
       self instanceof WorkerGlobalScope;
-    const maxTotalWorlds = inWorker
-      ? (isWebGPU ? 512 : 96)
-      : (isWebGPU ? 192 : 48);
-    const maxDepth = inWorker
-      ? (isWebGPU ? 14 : 8)
-      : (isWebGPU ? 10 : 6);
-    const maxK = inWorker ? (isWebGPU ? 64 : 24) : 32;
-    const minK = inWorker && isWebGPU ? 16 : 8;
-    const K_eff = Math.min(maxK, Math.max(minK, Math.floor(maxTotalWorlds / numA)));
+    const budgetGroup = inWorker ? this.config.worker : this.config.mainThread;
+    const budget = isWebGPU ? budgetGroup.webgpu : budgetGroup.wasm;
+    const maxTotalWorlds = budget.maxTotalWorlds;
+    const maxDepth = budget.maxDepth;
+    const K_eff = Math.min(budget.maxK, Math.max(budget.minK, Math.floor(maxTotalWorlds / numA)));
 
-    // 3. Sample Opponent Worlds (Neural Belief with uniformMix=0.03..0.25 when loaded, else provenance-filtered hypergeom) & Assign Styles
-    const excessSurprise = Math.min(
-      1.0,
-      Math.max(0.0, (this.oppTracker.emaSurprisal - 1.2) / 2.5),
-    );
-    const beliefTemp = 1.0 + 0.6 * excessSurprise;
-    const uniformMix = 0.03 + 0.22 * excessSurprise;
+    // 3. Sample Opponent Worlds & Assign Styles
+    let beliefTemp = this.config.beliefTemp;
+    let uniformMix = this.config.uniformMix;
+    if (usePortfolio && useAdaptiveBayes) {
+      const excessSurprise = Math.min(
+        1.0,
+        Math.max(0.0, (this.oppTracker.emaSurprisal - 1.2) / 2.5),
+      );
+      beliefTemp = 1.0 + 0.6 * excessSurprise;
+      uniformMix = 0.03 + 0.22 * excessSurprise;
+    }
 
     let sampledOppHands = null;
     let beliefXray = null;
@@ -371,23 +415,26 @@ export class RiskAverseSearchEngine {
       beliefXray = this.computeBeliefXray(sampledOppHands, oppHandSize);
     }
 
-    // Portfolio weights from persistent cross-round tracker (starts at [0.45, 0.35, 0.20])
-    const pw = this.oppTracker.weights;
-    const pwSum = Math.max(1e-6, pw[0] + pw[1] + pw[2]);
-    const p0 = pw[0] / pwSum, p1 = pw[1] / pwSum;
-    let k0 = Math.max(1, Math.round(p0 * K_eff));
-    let k1 = Math.max(1, Math.round(p1 * K_eff));
-    if (k0 + k1 >= K_eff) {
-      k0 = Math.max(1, Math.min(k0, K_eff - 2));
-      k1 = Math.max(1, K_eff - 1 - k0);
-    }
-    const k2 = K_eff - k0 - k1;
+    // Portfolio weights (adaptive tracker or static config prior)
+    const rawPw = useAdaptiveBayes ? this.oppTracker.weights : portfolioWeights;
+    const pwSum = Math.max(1e-6, rawPw[0] + rawPw[1] + rawPw[2]);
+    const pw = [rawPw[0] / pwSum, rawPw[1] / pwSum, rawPw[2] / pwSum];
 
     const worldStyles = new Int32Array(K_eff);
-    for (let k = 0; k < K_eff; k++) {
-      if (k < k0) worldStyles[k] = 0;
-      else if (k < k0 + k1) worldStyles[k] = 1;
-      else worldStyles[k] = 2;
+    if (usePortfolio) {
+      let k0 = Math.max(1, Math.round(pw[0] * K_eff));
+      let k1 = Math.max(1, Math.round(pw[1] * K_eff));
+      if (k0 + k1 >= K_eff) {
+        k0 = Math.max(1, Math.min(k0, K_eff - 2));
+        k1 = Math.max(1, K_eff - 1 - k0);
+      }
+      for (let k = 0; k < K_eff; k++) {
+        if (k < k0) worldStyles[k] = 0;
+        else if (k < k0 + k1) worldStyles[k] = 1;
+        else worldStyles[k] = 2;
+      }
+    } else {
+      worldStyles.fill(0);
     }
 
     const totalSlots = numA * K_eff;
@@ -449,7 +496,7 @@ export class RiskAverseSearchEngine {
       }
 
       // Cache marginalized Ply-1 opponent style predictions for persistent tracker
-      if (ply === 1) {
+      if (ply === 1 && usePortfolio && useAdaptiveBayes) {
         const countsPerAct = new Int32Array(numA);
         for (let b = 0; b < B; b++) {
           if (currentP[b] === rootPlayer) continue;
@@ -626,12 +673,7 @@ export class RiskAverseSearchEngine {
       }
     }
 
-    // 7. Portfolio Value Aggregation (gamma = 0.0 -> posterior EV) & Closed-Form MMD Update
-    const riskGamma = 0.0;
-    const eta = 24.0;
-    const tau = 0.002;
-    const ebShrink = 1.0;
-
+    // 7. Value Aggregation (portfolio soft-minimax/EV or single-policy mean) & Closed-Form MMD Update
     // Reshape rootValues to [numA, K_eff]
     const rootValues2D = new Array(numA);
     for (let aIdx = 0; aIdx < numA; aIdx++) {
@@ -649,35 +691,39 @@ export class RiskAverseSearchEngine {
       bpProbsLegal[i] = bpProbs[legalActions[i]] / Math.max(1e-9, bpLegalSum);
     }
 
-    // Compute Style-Conditional Returns Q(a, m) for m in [0, 1, 2]
     const qRob = new Float32Array(numA);
+    const styleCounts = [0, 0, 0];
+    for (let k = 0; k < K_eff; k++) styleCounts[worldStyles[k]]++;
+
     for (let aIdx = 0; aIdx < numA; aIdx++) {
-      const qStyle = [0, 0, 0];
-      const counts = [0, 0, 0];
       let pooledSum = 0;
+      const qStyle = [0, 0, 0];
       for (let k = 0; k < K_eff; k++) {
         const s = worldStyles[k];
         const v = rootValues2D[aIdx][k];
         qStyle[s] += v;
-        counts[s]++;
         pooledSum += v;
       }
       const pooledMean = K_eff > 0 ? pooledSum / K_eff : 0;
-      for (let s = 0; s < 3; s++) {
-        qStyle[s] = counts[s] > 0 ? qStyle[s] / counts[s] : pooledMean;
-      }
 
-      if (riskGamma > 0.0) {
-        // Soft-Minimax aggregation
-        const qMin = Math.min(qStyle[0], qStyle[1], qStyle[2]);
-        let sumExp = 0;
-        for (let s = 0; s < 3; s++) {
-          sumExp += pw[s] * Math.exp(-riskGamma * (qStyle[s] - qMin));
-        }
-        qRob[aIdx] = qMin - (1.0 / riskGamma) * Math.log(Math.max(1e-12, sumExp));
+      if (!usePortfolio) {
+        qRob[aIdx] = pooledMean;
       } else {
-        // Expected value over Bayesian opponent style posterior
-        qRob[aIdx] = pw[0] * qStyle[0] + pw[1] * qStyle[1] + pw[2] * qStyle[2];
+        for (let s = 0; s < 3; s++) {
+          qStyle[s] = styleCounts[s] > 0 ? qStyle[s] / styleCounts[s] : pooledMean;
+        }
+        if (riskGamma > 0.0) {
+          // Soft-Minimax aggregation
+          const qMin = Math.min(qStyle[0], qStyle[1], qStyle[2]);
+          let sumExp = 0;
+          for (let s = 0; s < 3; s++) {
+            sumExp += pw[s] * Math.exp(-riskGamma * (qStyle[s] - qMin));
+          }
+          qRob[aIdx] = qMin - (1.0 / riskGamma) * Math.log(Math.max(1e-12, sumExp));
+        } else {
+          // Expected value over opponent style weights
+          qRob[aIdx] = pw[0] * qStyle[0] + pw[1] * qStyle[1] + pw[2] * qStyle[2];
+        }
       }
     }
 
@@ -690,27 +736,52 @@ export class RiskAverseSearchEngine {
       advMean[i] = qRob[i] - vBpRob;
     }
 
-    // Paired Standard Error across K_eff worlds for Empirical-Bayes shrinkage
+    // Paired Standard Error across K_eff worlds (stratified by style for portfolio)
     const advSe = new Float32Array(numA);
+    const worldBpVals = new Float32Array(K_eff);
+    for (let k = 0; k < K_eff; k++) {
+      let vBpK = 0;
+      for (let j = 0; j < numA; j++) {
+        vBpK += bpProbsLegal[j] * rootValues2D[j][k];
+      }
+      worldBpVals[k] = vBpK;
+    }
+
     for (let i = 0; i < numA; i++) {
-      const vals = new Float32Array(K_eff);
-      let m = 0;
-      for (let k = 0; k < K_eff; k++) {
-        let vBpK = 0;
-        for (let j = 0; j < numA; j++) {
-          vBpK += bpProbsLegal[j] * rootValues2D[j][k];
+      if (usePortfolio) {
+        let seSq = 0;
+        for (let s = 0; s < 3; s++) {
+          const nM = styleCounts[s];
+          if (nM > 1) {
+            let meanM = 0;
+            for (let k = 0; k < K_eff; k++) {
+              if (worldStyles[k] === s) meanM += rootValues2D[i][k] - worldBpVals[k];
+            }
+            meanM /= nM;
+            let varSumM = 0;
+            for (let k = 0; k < K_eff; k++) {
+              if (worldStyles[k] === s) {
+                const d = (rootValues2D[i][k] - worldBpVals[k]) - meanM;
+                varSumM += d * d;
+              }
+            }
+            seSq += pw[s] * pw[s] * ((varSumM / (nM - 1)) / nM);
+          }
         }
-        vals[k] = rootValues2D[i][k] - vBpK;
-        m += vals[k];
+        advSe[i] = Math.sqrt(Math.max(0, seSq));
+      } else if (K_eff > 1) {
+        let m = 0;
+        for (let k = 0; k < K_eff; k++) m += rootValues2D[i][k] - worldBpVals[k];
+        m /= K_eff;
+        let varSum = 0;
+        for (let k = 0; k < K_eff; k++) {
+          const d = (rootValues2D[i][k] - worldBpVals[k]) - m;
+          varSum += d * d;
+        }
+        advSe[i] = Math.sqrt(varSum / (K_eff - 1)) / Math.sqrt(K_eff);
+      } else {
+        advSe[i] = 0;
       }
-      m /= K_eff;
-      let varSum = 0;
-      for (let k = 0; k < K_eff; k++) {
-        const d = vals[k] - m;
-        varSum += d * d;
-      }
-      const variance = K_eff > 1 ? varSum / (K_eff - 1) : 0;
-      advSe[i] = Math.sqrt(variance) / Math.sqrt(K_eff);
     }
 
     // Empirical-Bayes shrinkage
@@ -776,17 +847,21 @@ export class RiskAverseSearchEngine {
     }
 
     // Cache Ply-1 opponent predictions for the chosen root action
-    const chosenPredOffset = chosenIdx * 3 * 61;
-    let hasCachedPred = false;
-    for (let k = 0; k < 3 * 61; k++) {
-      if (ply1OppPreds[chosenPredOffset + k] > 0) {
-        hasCachedPred = true;
-        break;
+    if (usePortfolio && useAdaptiveBayes) {
+      const chosenPredOffset = chosenIdx * 3 * 61;
+      let hasCachedPred = false;
+      for (let k = 0; k < 3 * 61; k++) {
+        if (ply1OppPreds[chosenPredOffset + k] > 0) {
+          hasCachedPred = true;
+          break;
+        }
       }
+      this.oppTracker.cachedActionProbs = hasCachedPred
+        ? ply1OppPreds.slice(chosenPredOffset, chosenPredOffset + 3 * 61)
+        : null;
+    } else {
+      this.oppTracker.cachedActionProbs = null;
     }
-    this.oppTracker.cachedActionProbs = hasCachedPred
-      ? ply1OppPreds.slice(chosenPredOffset, chosenPredOffset + 3 * 61)
-      : null;
 
     const elapsedMs = performance.now() - t0;
 
