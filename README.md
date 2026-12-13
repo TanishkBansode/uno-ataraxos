@@ -7,7 +7,6 @@
     <img src="https://img.shields.io/badge/▶_Play_Live_in_Browser-GitHub_Pages-00C853?style=for-the-badge" alt="Play Live"/>
   </a>
   <img src="https://img.shields.io/badge/Pytest_Suite-81%2F81_Passing-blue?style=for-the-badge" alt="Tests"/>
-  <img src="https://img.shields.io/badge/C%2B%2B17_Engine-7.8M_Steps%2Fsec-orange?style=for-the-badge" alt="Simulator Speed"/>
   <img src="https://img.shields.io/badge/Browser_Models-17.8_MB_Total-purple?style=for-the-badge" alt="Model Size"/>
 </p>
 
@@ -22,16 +21,15 @@
 
 ## Overview
 
-Ataraxos-UNO adapts the Ataraxos imperfect-information RL and test-time search paradigm ([Sokota et al., *Nature* 2026](https://www.nature.com/articles/s41586-026-11036-y)) to **two-player competitive UNO with same-type draw stacking** ([`docs/RULES.md`](docs/RULES.md)).
+Ataraxos-UNO adapts the Ataraxos imperfect-information RL and test-time search framework ([Sokota et al., *Nature* 2026](https://www.nature.com/articles/s41586-026-11036-y)) to **two-player competitive UNO with same-type draw stacking** ([`docs/RULES.md`](docs/RULES.md)).
 
-The system combines four core components:
+The agent consists of three main components:
 
-1. **C++17 Vectorized Engine (`VecUnoEnv`):** Runs at **7.8M steps/sec** across 512 parallel environments (Apple Silicon, `-O3`) with exact reshuffle provenance tracking and verified trajectory parity against both a Python reference engine and the browser JS rollout simulator.
-2. **100M-Step Self-Play Blueprint (`UnoActorNet`, 2.24M params):** Trained in **~3.5 hours on a single CUDA GPU** (~5 hours on Apple Silicon MPS) via Variance-Reduced Policy Optimization (VRPO Expected SARSA($\lambda$)) generalized for non-alternating `Skip`/`Reverse` turns, Dual-Anchor EMAgnet regularization, and on-policy 24-fold $S_4$ color-permutation augmentation.
-3. **Provenance-Exact Autoregressive Belief Network (`UnoBeliefNet`, 2.42M params):** Models $p(\mathcal{H}_{\text{opp}} \mid I)$ over canonical descending hand multisets with a zero-dead-end legal mask and exact post-reshuffle card bounds, improving validation log-likelihood by **+1.19 nats/hand** over an analytical multivariate hypergeometric prior.
-4. **Portfolio Magnetic Mirror Descent (MMD) Search:** Evaluates candidate actions across paired belief worlds against a **3-style opponent rollout portfolio** `(Blueprint, Aggressive, Unpredictable)` to mitigate rollout overfitting against non-equilibrium opponents.
+1. **100M-Step Self-Play Blueprint (`UnoActorNet`, 2.24M params):** Trained in ~3.5 hours on a single CUDA GPU (~5 hours on Apple Silicon MPS) via Variance-Reduced Policy Optimization (VRPO Expected SARSA($\lambda$)) extended for non-alternating `Skip`/`Reverse` turns, Dual-Anchor EMAgnet regularization, and on-policy 24-fold $S_4$ color-permutation augmentation.
+2. **Provenance-Exact Autoregressive Belief Network (`UnoBeliefNet`, 2.42M params):** Models $p(\mathcal{H}_{\text{opp}} \mid I)$ over canonical descending hand multisets with a zero-dead-end legal mask and exact post-reshuffle card bounds, improving validation log-likelihood by **+1.19 nats/hand** over an analytical multivariate hypergeometric prior.
+3. **Portfolio Magnetic Mirror Descent (MMD) Search:** Evaluates candidate actions across paired belief worlds against a **3-style opponent rollout portfolio** `(Blueprint, Aggressive, Unpredictable)` with Empirical-Bayes shrinkage to mitigate rollout overfitting against non-equilibrium opponents.
 
-The entire test-time search loop—exact provenance tracking, neural belief sampling, cross-round Bayesian opponent style tracking, and batched parallel rollouts—runs **100% client-side in a non-blocking Web Worker** via WebGPU (up to 512 worlds, depth 14) or WASM fallback (96 worlds, depth 8), with zero backend requirements.
+The entire test-time search loop—exact reshuffle provenance tracking, neural belief sampling, cross-round Bayesian style tracking, and batched parallel rollouts—runs **100% client-side in a non-blocking Web Worker** via WebGPU (up to 512 worlds, depth 14) or WASM fallback (96 worlds, depth 8), with zero backend requirements.
 
 ---
 
@@ -59,20 +57,18 @@ All playing-strength evaluations use **mirrored duplicate decks** (each shuffled
 | Adaptive Bayesian Portfolio (Tier-1) | **53.0%** *(106–94)* | 65.5% *(131–69)* | 55.0% *(110–90)* | 57.8% (+2.5 pp) |
 | Adaptive Bayesian Hybrid (+ 3-Ply PDCFR+) | 50.0% *(100–100)* | 64.5% *(129–71)* | **57.0%** *(114–86)* | 57.2% (+1.9 pp) |
 
-*(Note: With 200 games per cell, differences among the three portfolio variants lie within finite-sample noise while all three improve over the pure blueprint, especially against the OOD `ExpertHeuristicBot`. The interactive browser client and server `auto` profile run Adaptive Bayesian EV portfolio search with cross-round style persistence; static risk-averse and hybrid PDCFR+ modes are selectable via `scripts/serve.py`.)*
+*(Note: At 200 games per cell, differences among the three portfolio variants lie within finite-sample noise while all three improve over the pure blueprint, especially against the OOD `ExpertHeuristicBot`. The interactive browser client and server `auto` profile run Adaptive Bayesian EV portfolio search with cross-round style persistence; static risk-averse and hybrid PDCFR+ modes are selectable via `scripts/serve.py`.)*
 
-### Systems & Verification Metrics
+### Verification & Browser Runtime
 
-- **C++ Simulator:** **7.80M steps/sec** (40,408 games/sec, 37.3 MB RAM) — ~1,850× faster than our Python reference environment (`~4.2k steps/sec`).
-- **Rule & Feature Parity:** **0 mismatches** over 10,000 games (1.90M steps) vs. Python reference; **4,000/4,000 exact match** between browser JS features/rollouts and C++.
-- **ONNX Export Parity:** **100/100** argmax match between PyTorch FP32 and ONNX (`max diff < 2e-6`).
+- **Export & Feature Parity:** **100/100** argmax match between PyTorch FP32 and ONNX (`max diff < 2e-6`); **4,000/4,000** exact step match between browser JS features/rollouts and the C++ training engine.
 - **In-Browser Latency:** **< 1 ms** single Actor pass on WebGPU (~8 ms WASM); **~40–120 ms/move** for main-thread search (192 worlds WebGPU) and non-blocking Web Worker search up to 512 worlds ($D = 14$).
 
 ---
 
 ## Scope & Limitations
 
-- **Stochasticity of UNO:** Card deal variance bounds the maximum achievable single-game win rate well below 100%; edge emerges reliably over multi-game duplicate matches rather than individual hands.
+- **Deal Variance:** UNO's opening-deal stochasticity bounds the maximum achievable single-game win rate well below 100%; skill advantage emerges reliably over multi-game duplicate matches rather than individual hands.
 - **1v1 Only:** Models heads-up 108-card UNO with same-type stacking (`Reverse = Skip`); does not support 3–4 player dynamics or multi-agent kingmaking.
 - **Browser vs. Python Backend:** Tier-2 endgame 3-ply PDCFR+ currently executes only on the Python daemon (`scripts/serve.py` / `scripts/play.py`), while the browser Web Worker runs Tier-1 portfolio MMD search.
 
@@ -93,13 +89,13 @@ python3 -m http.server 8000 --directory web
 ```
 Open <http://localhost:8000>.
 
-### 3. Native C++ Engine, Python Daemon & Terminal CLI
-Requires Python 3.9+ and a C++17 compiler (GCC ≥ 9, Clang ≥ 11, or Apple Clang):
+### 3. Training, Python Daemon & Terminal CLI
+Requires Python 3.9+ and a C++17 compiler (GCC ≥ 9, Clang ≥ 11, or Apple Clang) to build the vectorized training extension:
 
 ```bash
 pip install -e .
 
-# Optional: download pre-trained PyTorch checkpoints (~v1.0.0 release)
+# Optional: download pre-trained PyTorch checkpoints (v1.0.0 release)
 python scripts/download_checkpoints.py
 
 # Launch local server (uses PyTorch daemon if checkpoints are present, else static ONNX UI)
