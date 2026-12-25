@@ -39,22 +39,34 @@ All playing-strength evaluations use **mirrored duplicate decks** (each shuffled
 
 ### Blueprint Strength (100M Steps, Zero Search, ~1.8 ms/move)
 
-| Opponent | Duplicate Decks (Games) | Win Rate |
-| :--- | :---: | :---: |
-| `RandomBot` | 500 (1,000) | **98.6%** |
-| `10M-Step Self Snapshot` | 250 (500) | **77.3%** |
-| `GreedyBot` | 250 (500) | **72.3%** |
-| `ExpertHeuristicBot` | 250 (500) | **64.5%** |
+6,000 mirrored duplicate decks per opponent (12,000 games per cell), paired deck-level 95% intervals, measured on `runs/blueprint_100m/latest.pt`, the checkpoint exported to ONNX and served in the browser.
+
+| Opponent | Duplicate Decks (Games) | Win Rate | 95% CI |
+| :--- | :---: | :---: | :---: |
+| `RandomBot` | 6,000 (12,000) | **98.84%** | ±0.19 |
+| `10M-Step Self Snapshot` | 6,000 (12,000) | **73.95%** | ±0.76 |
+| `GreedyBot` | 6,000 (12,000) | **70.17%** | ±0.77 |
+| `ExpertHeuristicBot` | 6,000 (12,000) | **61.24%** | ±0.79 |
+| Rebuilt 40M-Step Exploiter *(Blueprint's win rate)* | 6,000 (12,000) | **50.25%** | ±0.75 |
+
+Control: the Blueprint scores **50.16% ±1.19** against itself. Earlier published cells here were 250–500 decks each and read 2.1–3.4 points higher than these values; that difference is single-draw selection on 500-game samples, worked through in [`docs/RESEARCH.md` §6](docs/RESEARCH.md).
 
 - **Emergent Resource Hoarding:** Across 15,850 diagnostic turns without reward shaping, the Blueprint voluntarily draws while holding playable cards on **12.45%** of turns—**93.9%** of which occur when only `Wild`, `Wild +4`, or `+2` cards are playable.
 
-### Preliminary Search Comparison (100 Duplicate Decks / 200 Games per Cell)
+### Search Comparison (Not Currently Measured at a Usable Scale)
+
+The search comparison is **not reported as a result**. Its cells were 100 duplicate decks (200 games) each, which gives a ±6.9-point interval per cell and a ±9.8-point interval on the difference between two configurations, so the configurations cannot be ranked. A re-run at a decisive scale has not been done: `mmd_search` costs ~7.5 s per search move on a T4, making a 300-deck cell ~2.5 hours and a ±2-point cell ~10 hours, because the harness plays one game at a time. Batching search across games is the prerequisite. `scripts/eval_tournament.py` produces the sweep when that exists.
+
+<details>
+<summary>Superseded 200-game numbers, kept for provenance</summary>
 
 | Configuration | vs. Blueprint (200g) | vs. ExpertBot (200g) | vs. 15M Exploiter (200g) | 3-Axis Avg (600g) |
 | :--- | :---: | :---: | :---: | :---: |
 | Pure 100M Blueprint | 50.0% *(100–100)* | 61.0% *(122–78)* | 55.0% *(110–90)* | 55.3% |
-| Static Risk-Averse Portfolio ($\gamma=4.0, \eta=8.0$) | **53.0%** *(106–94)* | **66.0%** *(132–68)* | **56.0%** *(112–88)* | **58.3% (+3.0 pp)** |
-| Adaptive Bayesian Portfolio ($\gamma=4.0, \eta=8.0$) | **53.0%** *(106–94)* | 65.5% *(131–69)* | 55.0% *(110–90)* | 57.8% (+2.5 pp) |
+| Static Risk-Averse Portfolio ($\gamma=4.0, \eta=8.0$) | 53.0% *(106–94)* | 66.0% *(132–68)* | 56.0% *(112–88)* | 58.3% |
+| Adaptive Bayesian Portfolio ($\gamma=4.0, \eta=8.0$) | 53.0% *(106–94)* | 65.5% *(131–69)* | 55.0% *(110–90)* | 57.8% |
+
+</details>
 
 *(The repo also includes `scripts/eval_tournament.py` and `uno_ataraxos/train_exploiter.py` for running larger-scale paired duplicate sweeps across search modes and adversarial exploiters before locking in final browser hyperparameters.)*
 

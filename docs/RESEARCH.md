@@ -6,7 +6,7 @@
 
 ## Abstract
 
-We present **Ataraxos-UNO**, a reinforcement learning and test-time search agent for two-player competitive UNO with same-type draw stacking, designed to run client-side in a web browser. Adapting the Ataraxos paradigm (Sokota et al., 2026) to a finite-deck shedding game with non-alternating turn dynamics, the system combines three components: (i) a 100M-step self-play blueprint trained via Variance-Reduced Policy Optimization (VRPO; Fan & Farina, 2026) with non-alternating Expected SARSA($\lambda$), two-stage EMAgnet regularization (Maidment et al., 2026), and exact on-policy $S_4$ color-permutation augmentation; (ii) a hard-masked autoregressive belief network over canonical descending hand multisets that guarantees zero dead-end samples and enforces exact post-reshuffle card provenance, improving opponent-hand log-likelihood by $+1.19$ nats/hand over an exact multivariate hypergeometric prior; and (iii) configurable test-time Magnetic Mirror Descent (MMD) search over belief-sampled worlds, including a three-style opponent rollout portfolio, online Bayesian opponent tracking, and entropic risk-averse aggregation to mitigate rollout overfitting against out-of-distribution (OOD) opponents. In mirrored duplicate-deck evaluations, the 100M-step blueprint achieves a $64.5\%$ win rate (500 games) against a tournament-oriented heuristic baseline and independently discovers strategic voluntary drawing ($12.45\%$ of turns, $93.9\%$ of which preserve Wild or stack-counter cards). Across a preliminary 1,800-game duplicate comparison spanning three opponent classes (Blueprint, Expert Heuristic, and a 15M-step Neural Exploiter), portfolio MMD search improves the three-axis average win rate from $55.3\%$ to $58.3\%$ ($+3.0$ percentage points; $66.0\%$ vs. Expert). The trained actor and belief models ($\approx 17.8\text{ MB}$ ONNX) execute 100% client-side in a browser Web Worker via WebGPU/WASM with verified feature and rollout parity.
+We present **Ataraxos-UNO**, a reinforcement learning and test-time search agent for two-player competitive UNO with same-type draw stacking, designed to run client-side in a web browser. Adapting the Ataraxos paradigm (Sokota et al., 2026) to a finite-deck shedding game with non-alternating turn dynamics, the system combines three components: (i) a 100M-step self-play blueprint trained via Variance-Reduced Policy Optimization (VRPO; Fan & Farina, 2026) with non-alternating Expected SARSA($\lambda$), two-stage EMAgnet regularization (Maidment et al., 2026), and exact on-policy $S_4$ color-permutation augmentation; (ii) a hard-masked autoregressive belief network over canonical descending hand multisets that guarantees zero dead-end samples and enforces exact post-reshuffle card provenance, improving opponent-hand log-likelihood by $+1.19$ nats/hand over an exact multivariate hypergeometric prior; and (iii) configurable test-time Magnetic Mirror Descent (MMD) search over belief-sampled worlds, including a three-style opponent rollout portfolio, online Bayesian opponent tracking, and entropic risk-averse aggregation to mitigate rollout overfitting against out-of-distribution (OOD) opponents. In mirrored duplicate-deck evaluations over 12{,}000 games per opponent, the 100M-step blueprint achieves a $61.24\%$ win rate ($\pm 0.79\%$, 95\% CI) against a tournament-oriented heuristic baseline and independently discovers strategic voluntary drawing ($12.45\%$ of turns, $93.9\%$ of which preserve Wild or stack-counter cards). A dedicated adversarial exploiter trained against the frozen blueprint for 40M steps converges to parity from the exploiter's side ($49.75\% \pm 0.75\%$) rather than finding an exploit, so empirical exploitability remains unmeasured. The earlier 1{,}800-game search comparison is underpowered (200 games per cell) and is not reported as a result. The trained actor and belief models ($\approx 17.8\text{ MB}$ ONNX) execute 100% client-side in a browser Web Worker via WebGPU/WASM with verified feature and rollout parity.
 
 ---
 
@@ -204,14 +204,17 @@ Baselines:
 
 ### 6.2 Blueprint Playing Strength and Emergent Strategy
 
-Table 1 reports zero-search performance of the 100M-step Blueprint ($\approx 2.45\text{M}$ self-play games, $\approx 1.8\text{ ms/move}$).
+Table 1 reports zero-search performance of the 100M-step Blueprint ($\approx 2.45\text{M}$ self-play games, $\approx 1.8\text{ ms/move}$) over 6{,}000 mirrored duplicate decks per opponent (12{,}000 games per cell), measured on the exported `latest.pt` checkpoint with intervals paired at the deck level. The Blueprint scores $50.16\% \pm 1.19\%$ against itself, which is the harness control.
 
-| Opponent | Duplicate Decks (Games) | Blueprint Win Rate | Unpaired 95% CI Bound |
+| Opponent | Duplicate Decks (Games) | Blueprint Win Rate | Paired 95% CI |
 | :--- | :---: | :---: | :---: |
-| `RandomBot` | 500 (1,000) | **98.6%** | $\pm 0.7\%$ |
-| `10M-Step Self Snapshot` | 250 (500) | **77.3%** | $\pm 3.7\%$ |
-| `GreedyBot` | 250 (500) | **72.3%** | $\pm 3.9\%$ |
-| `ExpertHeuristicBot` | 250 (500) | **64.5%** | $\pm 4.2\%$ |
+| `RandomBot` | 6,000 (12,000) | **98.84%** | $\pm 0.19\%$ |
+| `10M-Step Self Snapshot` | 6,000 (12,000) | **73.95%** | $\pm 0.76\%$ |
+| `GreedyBot` | 6,000 (12,000) | **70.17%** | $\pm 0.77\%$ |
+| `ExpertHeuristicBot` | 6,000 (12,000) | **61.24%** | $\pm 0.79\%$ |
+| Rebuilt 40M-Step Exploiter | 6,000 (12,000) | **50.25%** | $\pm 0.75\%$ |
+
+*Earlier versions of this table reported 98.6\%, 77.3\%, 72.3\% and 64.5\% from 250–500 deck evaluations. Those cells sit 2.1–3.4 points above the values above, and the `RandomBot` cell, whose interval is a fifth of a point wide, reproduces almost exactly, which locates the discrepancy in single-draw selection rather than in the harness.*
 
 **Emergent Voluntary Drawing.** Across 500 diagnostic games ($15{,}850$ Blueprint turns; 250 self-play + 250 vs. `ExpertHeuristicBot`), the Blueprint voluntarily draws at `stack == 0` while holding playable cards on **$12.45\%$** of turns:
 - **$89.5\%$** occur when *only* `Wild` or `Wild +4` is playable;
@@ -226,7 +229,7 @@ Across $50{,}048$ game positions (including hundreds of discard reshuffles), `co
 
 ### 6.4 Preliminary Search Comparison (1,800 Mirrored Games)
 
-Table 2 compares pure Blueprint against two portfolio MMD search settings on **100 common random duplicate decks** ($200$ mirrored games per opponent cell; $600$ games per configuration) using $W_{\max} = 512$, $D = 14$, $\eta = 8.0$, $\tau = 0.002$, $\epsilon_{\text{floor}} = 0.03$, $c_{\text{eb}} = 1.0$, $\gamma = 4.0$, and deterministic argmax action selection.
+Table 2 is **retained for provenance only and is not a result**: each cell is 100 duplicate decks ($200$ games, $\pm 6.9$ points) and the differences between configurations are 1–3 points, so no ranking follows from it. It compares pure Blueprint against two portfolio MMD search settings on **100 common random duplicate decks** ($200$ mirrored games per opponent cell; $600$ games per configuration) using $W_{\max} = 512$, $D = 14$, $\eta = 8.0$, $\tau = 0.002$, $\epsilon_{\text{floor}} = 0.03$, $c_{\text{eb}} = 1.0$, $\gamma = 4.0$, and deterministic argmax action selection.
 
 | Agent Configuration | vs. 100M Blueprint (200g) | vs. ExpertBot (200g) | vs. 15M Exploiter (200g) | 3-Axis Avg (600g) | $\Delta$ vs. BP |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -237,8 +240,8 @@ Table 2 compares pure Blueprint against two portfolio MMD search settings on **1
 *Static uses fixed $w = (0.45, 0.35, 0.20)$, $u_{\text{mix}} = 0.12$, $T_b = 1.15$. Adaptive updates $w$, $u_{\text{mix}} \in [0.03, 0.25]$, and $T_b \in [1.0, 1.6]$ online.*
 
 **Analysis & Ongoing Benchmarking Priorities:**
-1. **Statistical Uncertainty:** At $N = 200$ games per cell (unpaired $\text{SE} \approx 3.4\%$ per cell; $\approx 2.0\%$ over 600 games), both portfolio variants show a consistent lift over the pure Blueprint—particularly against the OOD `ExpertHeuristicBot` ($+4.5$ to $+5.0\text{ pp}$)—while the $0.5\text{ pp}$ difference between static and adaptive portfolio weights falls well inside finite-sample noise.
-2. **Exploiter Evaluation Nuance:** The frozen Blueprint beat the 15M Exploiter $55.0\%$ ($110\text{–}90$) in this benchmark. Alongside low empirical exploitability at 15M steps, this reflects an evaluation mismatch: `train_exploiter.py` trains the exploiter under stochastic sampling (`temperature=1.0`), whereas the tournament evaluated it with greedy argmax (`deterministic=True`). Future sweeps evaluate the exploiter stochastically at its training temperature (`--exploiter-stochastic`).
+1. **Statistical Uncertainty:** At $N = 200$ games per cell the unpaired standard error is $\approx 3.4\%$ per cell, so the observed differences between configurations (0.5 to 5 points) sit inside the interval and establish no ranking. The table is kept only as a record of an exploratory sweep; a decisive comparison needs the batched-search harness described above.
+2. **Exploiter Status: Parity, Not Exploitability.** The released 15M exploiter checkpoints were trained on a broken $S_4$ augmentation, in which the permutation was applied a second time inside every critic and actor minibatch, and their own stored metadata records the result: `best.pt` at $41\%$ (step 6.0M) and `latest.pt` at $23\%$ (step 15.0M) against the frozen target. That bug is fixed in commit `3a1b9c8`; the blueprint's own training path never carried it. Rebuilt on the fixed code for 40M steps, the exploiter's curve is flat at $48$–$49\%$ and its held-out result over 6{,}000 decks is $49.75\% \pm 0.75\%$ (argmax $49.55\% \pm 0.74\%$), while it still beats `GreedyBot` at $66\%$ and `ExpertHeuristicBot` at $58\%$. A best response that ties its target has found nothing, so these numbers are a non-result on exploitability rather than evidence of low exploitability.
 3. **Browser vs. Benchmark Default:** The live browser deployment (`web/js/risk-averse-search.js`) and server `auto` profile currently run Adaptive Bayesian EV ($\gamma = 0.0, \eta = 24.0$, cross-round carryover $0.65$). Larger duplicate sweeps ($\ge 250$ decks/cell with paired deck-level CIs via `scripts/eval_tournament.py`) directly comparing Single-Policy MMD, Static Risk-Averse ($\gamma = 4.0, \eta = 8.0$), Adaptive Risk-Averse ($\gamma = 4.0, \eta = 8.0$), and Adaptive Bayesian EV ($\gamma = 0.0, \eta = 24.0$) are planned to finalize the unified production search configuration.
 
 ### 6.5 Implementation and Client-Side Web Deployment
@@ -252,7 +255,7 @@ For web deployment, `scripts/export_onnx.py` exports `UnoActorNet` ($8.58\text{ 
 ## 7. Limitations and Future Work
 
 1. **Statistical Power & Unified Search Selection:** Definitive selection among single-policy MMD, static risk-averse portfolio ($\gamma > 0$), and adaptive Bayesian EV ($\gamma = 0$) requires larger duplicate matches ($\ge 250\text{--}1{,}000$ decks/cell), paired deck-level confidence intervals, and evaluation against human players.
-2. **Exploitability Diagnostics:** Exact Nash exploitability is intractable for 108-card 1v1 UNO. Evaluating neural exploiters stochastically (matching training temperature) and across larger compute budgets will give a tighter empirical lower bound on exploitability.
+2. **Exploitability Diagnostics:** Exact Nash exploitability is intractable for 108-card 1v1 UNO. A 40M-step VRPO exploiter converges to parity with its target rather than gaining an edge, so the empirical lower bound on exploitability remains open; the adversarial loop itself needs to be strengthened before any exploitability claim can be made.
 3. **Variance Proxy Under Nonlinear Aggregation:** When $\gamma > 0$, advantage shrinkage currently uses the linear stratified variance of paired world advantages $A_{a,k}$ rather than the delta-method SE of the nonlinear entropic risk functional $Q_{\text{agg}}(a)$.
 4. **Opponent Diversity & Multi-Player Scope:** The three-style portfolio is zero-cost but fixed, and the ruleset is restricted to 1v1 play (3–4 player UNO introduces non-zero-sum kingmaking and turn-reversal rings).
 
