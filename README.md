@@ -39,7 +39,7 @@ All playing-strength evaluations use **mirrored duplicate decks** (each shuffled
 
 ### Blueprint Strength (100M Steps, Zero Search, ~1.8 ms/move)
 
-6,000 mirrored duplicate decks per opponent (12,000 games per cell), paired deck-level 95% intervals, measured on `runs/blueprint_100m/latest.pt`, the checkpoint exported to ONNX and served in the browser.
+**Zero search.** These cells measure the raw actor alone. It is the policy the browser ships inside a search loop, not the agent that plays: the deployed agent wraps this same actor in MMD search on every move (see below). 6,000 mirrored duplicate decks per opponent (12,000 games per cell), paired deck-level 95% intervals, on `runs/blueprint_100m/latest.pt`.
 
 | Opponent | Duplicate Decks (Games) | Win Rate | 95% CI |
 | :--- | :---: | :---: | :---: |
@@ -54,6 +54,8 @@ Control: the Blueprint scores **50.16% ±1.19** against itself. Earlier publishe
 - **Emergent Resource Hoarding:** Across 15,850 diagnostic turns without reward shaping, the Blueprint voluntarily draws while holding playable cards on **12.45%** of turns—**93.9%** of which occur when only `Wild`, `Wild +4`, or `+2` cards are playable.
 
 ### Search Comparison (Not Currently Measured at a Usable Scale)
+
+The shipped browser agent **does run this search on every move**. `web/js/game.js` only ever sets mode `auto`, the feature bundle always carries a search snapshot, and `web/js/risk-averse-search.js` defaults to Adaptive Bayesian EV (`γ = 0`, `η = 24`, portfolio weights 0.45/0.35/0.20) at 512 worlds and depth 14 on WebGPU (96 worlds, depth 8 on WASM). What is missing is a measurement of what that loop is worth; the table above measures the actor with search switched off.
 
 The search comparison is **not reported as a result**. Its cells were 100 duplicate decks (200 games) each, which gives a ±6.9-point interval per cell and a ±9.8-point interval on the difference between two configurations, so the configurations cannot be ranked. A re-run at a decisive scale has not been done: `mmd_search` costs ~7.5 s per search move on a T4, making a 300-deck cell ~2.5 hours and a ±2-point cell ~10 hours, because the harness plays one game at a time. Batching search across games is the prerequisite. `scripts/eval_tournament.py` produces the sweep when that exists.
 
