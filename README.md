@@ -53,11 +53,34 @@ Control: the Blueprint scores **50.16% ±1.19** against itself. Earlier publishe
 
 - **Emergent Resource Hoarding:** Across 15,850 diagnostic turns without reward shaping, the Blueprint voluntarily draws while holding playable cards on **12.45%** of turns—**93.9%** of which occur when only `Wild`, `Wild +4`, or `+2` cards are playable.
 
-### Search Comparison (Not Currently Measured at a Usable Scale)
+### Search Strength (The Mixture That Ships)
 
-The shipped browser agent **does run this search on every move**. `web/js/game.js` only ever sets mode `auto`, the feature bundle always carries a search snapshot, and `web/js/risk-averse-search.js` defaults to Adaptive Bayesian EV (`γ = 0`, `η = 24`, portfolio weights 0.45/0.35/0.20) at 512 worlds and depth 14 on WebGPU (96 worlds, depth 8 on WASM). What is missing is a measurement of what that loop is worth; the table above measures the actor with search switched off.
+**The table above is the actor with search switched off. The browser does not play that agent.** `web/js/game.js` only ever sets mode `auto`, and with mode `auto` `web/js/model-client.js` routes any move that carries a search snapshot to `search({ deterministic: true })` in the Web Worker, so every AI move in the deployed UI goes through the search loop. Per move it (1) encodes the public state with `belief_enc.onnx`, (2) samples opponent hands with `belief_dec.onnx`, (3) rolls each legal action out over those worlds with the actor for up to 14 plies, (4) folds the resulting advantages back into the blueprint probabilities through the MMD update, and plays the argmax of that distribution. Shipped settings (`web/js/config.js`): portfolio weights $0.45/0.35/0.20$, $\eta = 24$, $\tau = 0.002$, $\gamma = 0$ (risk-neutral EV), adaptive Bayesian opponent tracking, a 512-world budget at depth 14 in the WebGPU worker and 96 worlds at depth 8 in the WASM worker.
 
-The search comparison is **not reported as a result**. Its cells were 100 duplicate decks (200 games) each, which gives a ±6.9-point interval per cell and a ±9.8-point interval on the difference between two configurations, so the configurations cannot be ranked. A re-run at a decisive scale has not been done: `mmd_search` costs ~7.5 s per search move on a T4, making a 300-deck cell ~2.5 hours and a ±2-point cell ~10 hours, because the harness plays one game at a time. Batching search across games is the prerequisite. `scripts/eval_tournament.py` produces the sweep when that exists.
+The world budget is a ceiling, not a count: `K_eff = min(maxK, max(minK, floor(maxTotalWorlds / numA)))`, so a typical 2–4-action turn samples 128–192 worlds rather than 512.
+
+These cells measure that whole loop at the same standard as the table above: mirrored duplicate decks, deterministic argmax play on both sides, 95% intervals paired at the deck level. The opponent is the same actor with search off, on the identical deal and seat, so each cell isolates what the search itself is worth.
+
+| Arm (what runs on every move) | Games (decks) | Win Rate vs Zero-Search Blueprint | 95% CI | Measured search cost |
+| :--- | :---: | :---: | :---: | :---: |
+| Blueprint + MMD search, 96 worlds / depth 8 (WASM worker) | 2,000 (1,000) | **53.30%** | ±2.19 | 127 ms/move (1 CPU core), 2.1 s/game |
+| Blueprint + MMD search, 512 worlds / depth 14 (WebGPU worker) | 1,600 (800) | **56.50%** | ±2.32 | 125 ms/move (T4, fp32), 1.8 s/game |
+
+Controls: on the same deals the zero-search actor against itself read **50.00% ±3.10** (WASM deals) and **50.00% ±3.47** (WebGPU deals), so the harness carries no seat or deal bias.
+
+On the identical deal and seat, replacing the actor's move with the search's move is worth **+3.30 points** at 96/8 (95% CI ±2.50 over 1,000 paired deck-seat cells) and **+6.50 points** at 512/14 (±2.78 over 800 cells); paired at the deck level the intervals are ±2.19 and ±2.32. 98 cells improved and 65 worsened in the WASM arm, 92 and 40 in the WebGPU arm; 84% of cells in both arms were the identical game.
+
+- **How often the search changes the move:** 4.43% of decisions at 96/8 and 3.95% at 512/14 depart from the actor's argmax (887/20,022 and 591/14,964), which is 0.89 and 0.74 departures per game. The points come from that minority; the rest of the games are unchanged by construction.
+- **What it costs:** a blueprint-only move is ~1.8 ms. At 96/8 a search move costs 127 ms on one CPU core; at 512/14 it costs 125 ms on a Tesla T4 in fp32 (p50 138 ms, p95 173 ms), 1.8 s of search per game. The T4 runs fp32 because bf16 autocast needs Ampere or newer, which also matches the browser's fp32 ONNX path.
+
+**What is still not measured.**
+
+- **Not the 12,000-game cells of the table above.** A 512/14 cell at that size is tens of hours of GPU time, so the arms here are 800 and 1,000 paired deck-seat cells, and the intervals above are what that buys.
+- **Not a ranking of the search variants.** Static versus adaptive risk aversion, and the $\gamma$ and $\eta$ sweeps, remain unranked; the 200-game sweep below is too small to rank them.
+- **Not the JavaScript engine itself.** These cells run the Python search implementation with the shipped parameters, not the code in `web/js/`. The two compute the same world budget at every action count these runs produced (up to 16 legal actions), and the released PyTorch checkpoints reproduce the ONNX files the page loads (actor action probabilities agree to $8.9\times10^{-6}$ with 100% argmax agreement over 1,200 states, belief encoder to $2.9\times10^{-6}$), but the browser's WebGPU kernels are not what produced these numbers.
+- **Not portable cell for cell.** Determinism here is per configuration: the CPU and GPU arms used different matmul paths and do not reproduce each other's games.
+
+Per-cell data and the exact settings are in [`docs/results/search_vs_actor_2026-12-27.json`](docs/results/search_vs_actor_2026-12-27.json).
 
 <details>
 <summary>Superseded 200-game numbers, kept for provenance</summary>
